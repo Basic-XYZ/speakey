@@ -51,6 +51,7 @@ struct MainConsoleView: View {
     ).preferredColorScheme(
       s.prefs.lightAppearance ? .light : .dark
     )
+    .onAppear { if NSApp.activationPolicy() != .prohibited { s.monitor.refresh() } }
     .onChange(of: p.id, initial: true) { _, id in
       NSApplication.shared.applicationIconImage = ThemeImages.icon(id)
     }

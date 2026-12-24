@@ -111,8 +111,16 @@ struct HotkeyBinding: Equatable {
   }
 
   private let log = Logger(subsystem: "app.speakey.mac", category: "Hotkey")
+  // The run loop borrows this context until disconnect(). A weak target also
+  // covers the interval before an isolated deinit runs on the main actor.
+  private final class TapContext {
+    weak var target: HotkeyMonitor?
+    init(_ target: HotkeyMonitor) { self.target = target }
+  }
+  private lazy var context = TapContext(self)
   private var tap: CFMachPort?
   private var source: CFRunLoopSource?
+  private var backup: Any?
   private var local: Any?
   private var binding: HotkeyBinding?
   private var action: (@MainActor (Bool) -> Void)?
@@ -155,6 +163,21 @@ struct HotkeyBinding: Equatable {
     let ax = AXIsProcessTrusted()
     let listen = CGPreflightListenEventAccess()
     let secure = Self.secureInput
+    // AppKit can still deliver global events when Quartz cannot create a tap.
+    // Its registration token alone never changes permission or readiness status.
+    if ax && !secure && binding != nil {
+      if backup == nil {
+        backup = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) {
+          [weak self] event in
+          MainActor.assumeIsolated {
+            guard let self, self.backup != nil, let cg = event.cgEvent else { return }
+            self.consume(cg.type, cg, global: true)
+          }
+        }
+      }
+    } else {
+      removeBackup()
+    }
     let allowed = ax && listen && !secure
     let reconnecting = !live
     if !allowed || reconnecting {
@@ -185,7 +208,9 @@ struct HotkeyBinding: Equatable {
         callback: { _, type, event, context in
           if let context {
             MainActor.assumeIsolated {
-              let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(context).takeUnretainedValue()
+              guard
+                let monitor = Unmanaged<TapContext>.fromOpaque(context).takeUnretainedValue().target
+              else { return }
               if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 monitor.recover()
               } else {
@@ -194,7 +219,7 @@ struct HotkeyBinding: Equatable {
             }
           }
           return Unmanaged.passUnretained(event)
-        }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+        }, userInfo: Unmanaged.passUnretained(context).toOpaque()),
       let loopSource = CFMachPortCreateRunLoopSource(nil, port, 0)
     else {
       log.error("tap creation failed")
@@ -223,7 +248,7 @@ struct HotkeyBinding: Equatable {
         fnState: code == 63 && CGEventSource.keyState(.combinedSessionState, key: 63),
         active: gate.active)
     else { return }
-    if global && down && !Self.secureInput && status != .verified {
+    if global && down && !Self.secureInput && status == .listening {
       status = .verified
       feedback?(status)
     }
@@ -270,7 +295,15 @@ struct HotkeyBinding: Equatable {
     release()
   }
 
+  private func removeBackup() {
+    guard let backup else { return }
+    NSEvent.removeMonitor(backup)
+    self.backup = nil
+    if !localHold { release() }
+  }
+
   public func stop() {
+    removeBackup()
     if let local { NSEvent.removeMonitor(local) }
     local = nil
     disconnect()

@@ -52,6 +52,7 @@ private final class PCMStream: @unchecked Sendable {
     }
     let count = Int(pcm.frameLength)
     guard count > 0, let samples = pcm.int16ChannelData?[0] else { return }
+    defer { withExtendedLifetime(pcm) {} }
     bus.publish(Self.spectrum(UnsafeBufferPointer(start: samples, count: count)))
     if case .dropped = sink.yield(Data(bytes: samples, count: count * 2)) {
       sink.finish(throwing: URLError(.dataLengthExceedsMaximum))

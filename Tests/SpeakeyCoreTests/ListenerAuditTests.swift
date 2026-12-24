@@ -94,3 +94,21 @@ import Testing
     MicrophoneStart.afterAuthorization(requested: false, inject: true, held: false) == .released)
   #expect(MicrophoneStart.afterAuthorization(requested: false, inject: true, held: true) == .start)
 }
+
+@Test func tripleDeliveryProducesOneHoldAndOneRelease() {
+  var delivery = HotkeyDelivery()
+  var gate = HoldGate()
+  var actions = [Bool]()
+  for (time, down) in [
+    (100, true), (100, true), (100, true), (300, false), (100, true), (300, false), (300, false),
+  ] {
+    guard delivery.accept(timestamp: UInt64(time), down: down) else { continue }
+    if down {
+      gate.press(0)
+      if gate.fire(0.15) { actions.append(true) }
+    } else if gate.release() {
+      actions.append(false)
+    }
+  }
+  #expect(actions == [true, false])
+}

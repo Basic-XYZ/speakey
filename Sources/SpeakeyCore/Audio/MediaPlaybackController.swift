@@ -51,6 +51,11 @@ public final class PlaybackQueue: @unchecked Sendable {
   private let controller = MediaPlaybackController(device: SystemPlayer())
   private let ticket = Mutex<UUID?>(nil)
   public init() {}
+  // Read-only diagnostic on the same worker as begin/end. Never issues transport commands.
+  func probe() -> MediaPlaybackController.Action {
+    queue.sync { controller.begin(stillRecording: { false }) }
+  }
+
   public func begin(duck: @escaping @MainActor @Sendable () -> Void) {
     let id = UUID()
     ticket.withLock { $0 = id }
@@ -137,41 +142,67 @@ private final class SystemPlayer: PlaybackDevice {
   }
 }
 
-private final class MediaRemote {
-  typealias PIDQuery = @convention(c) (DispatchQueue, @convention(block) (pid_t) -> Void) -> Void
-  typealias StateQuery = @convention(c) (DispatchQueue, @convention(block) (Bool) -> Void) -> Void
+// The framework may retain a copied block beyond both the C call and our deadline.
+private final class ReplyBox<T: Sendable>: @unchecked Sendable {
+  private let done = DispatchSemaphore(value: 0)
+  private let state = Mutex<(closed: Bool, value: T?)>((false, nil))
+
+  func receive(_ value: T) {
+    state.withLock {
+      guard !$0.closed else { return }
+      $0 = (true, value)
+      done.signal()
+    }
+  }
+
+  func wait(_ timeout: DispatchTimeInterval) -> T? {
+    let received = done.wait(timeout: .now() + timeout) == .success
+    return state.withLock {
+      $0.closed = true
+      return received ? $0.value : nil
+    }
+  }
+}
+
+final class MediaRemote {
+  typealias PIDQuery =
+    @convention(c) (DispatchQueue, @escaping @convention(block) (pid_t) -> Void) -> Void
+  typealias StateQuery =
+    @convention(c) (DispatchQueue, @escaping @convention(block) (Bool) -> Void) -> Void
   typealias Command = @convention(c) (Int32, CFDictionary?) -> Bool
-  private lazy var handle = dlopen(
+  // Immutable process-lifetime handle. Never unload code while a reply may be pending.
+  private nonisolated(unsafe) static let handle = dlopen(
     "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY)
-  private func symbol<T>(_ name: String, _: T.Type) -> T? {
+  private static func symbol<T>(_ name: String, _: T.Type) -> T? {
     guard let handle, let address = dlsym(handle, name) else { return nil }
     return unsafeBitCast(address, to: T.self)
   }
-  private func query<T: Sendable>(_ start: (@escaping @Sendable (T) -> Void) -> Void) -> T? {
-    let value = Mutex<T?>(nil)
-    let done = DispatchSemaphore(value: 0)
-    start { answer in
-      value.withLock { $0 = answer }
-      done.signal()
-    }
-    guard done.wait(timeout: .now() + 0.12) == .success else { return nil }
-    return value.withLock { $0 }
+  static func query<T: Sendable>(
+    timeout: DispatchTimeInterval = .milliseconds(120),
+    _ start: (@escaping @Sendable (T) -> Void) -> Void
+  ) -> T? {
+    let box = ReplyBox<T>()
+    start { box.receive($0) }
+    return box.wait(timeout)
   }
+
+  static let pidQuery = symbol("MRMediaRemoteGetNowPlayingApplicationPID", PIDQuery.self)
+
+  static let stateQuery = symbol("MRMediaRemoteGetNowPlayingApplicationIsPlaying", StateQuery.self)
+
   private func player() -> pid_t? {
-    guard let get = symbol("MRMediaRemoteGetNowPlayingApplicationPID", PIDQuery.self) else {
-      return nil
-    }
-    return query { get(.global(), $0) }
+    guard let get = Self.pidQuery else { return nil }
+    return Self.query { get(.global(), $0) }
   }
   func current() -> PlaybackStatus {
     guard let pid = player(), pid > 0,
-      let get = symbol("MRMediaRemoteGetNowPlayingApplicationIsPlaying", StateQuery.self),
-      let playing: Bool = query({ get(.global(), $0) }), player() == pid
+      let get = Self.stateQuery,
+      let playing: Bool = Self.query({ get(.global(), $0) }), player() == pid
     else { return .unknown }
     return playing ? .playing(pid) : .paused(pid)
   }
   func send(play: Bool, pid: pid_t) -> Bool {
-    guard let send = symbol("MRMediaRemoteSendCommand", Command.self), player() == pid,
+    guard let send = Self.symbol("MRMediaRemoteSendCommand", Command.self), player() == pid,
       let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated
     else { return false }
     return send(play ? 0 : 1, nil)

@@ -17,6 +17,7 @@ import SwiftUI
         let open = openWindow
         delegate.reopen = { open(id: "console") }
         session.revealConsole = delegate.reopen
+        NSApp.activate()
       }
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)

@@ -1,5 +1,16 @@
 # Speakey 热键与听写链路盲审
 
+## P0 复查 · 录音开始后闪退
+
+两份实机崩溃报告（210002、210016）及试说日志将这次闪退定位到 `capture started` 后的播放状态查询。录音入口共用这条路径。旧版 MediaRemote 将异步 PID 和播放状态回调声明为非逃逸 block，系统保留回调后触发 Swift 运行时 SIGTRAP。该证据解释已进入录音的闪退，不能判断另一次按键有没有送达。
+
+- MediaPlaybackController.swift:146–191 的两个 C 查询均显式使用 `@escaping @convention(block)`。ReplyBox 以互斥锁串行处理完成和超时，只接受一次结果，迟到回调仍持有盒子。动态库句柄保持至进程退出。
+- 扫描两个 Sources 目标的 C、block、dlsym、Unmanaged、withUnsafe 系列及音频回调。第三个 C 声明为同步命令，不接收 block。没有 withoutActuallyEscaping。热键 tap 在主循环移除并失效后释放上下文，改用弱引用指向监听器。音频 tap 持有转换器，显式延长 PCM 缓冲区寿命至采样复制完成。WAV、提示音和火山帧就地复制或同步解压，SQLite 绑定使用瞬时复制。未发现其他同类逃逸。
+- MediaRemoteTests 在 macOS 27.2.1 的 Debug 与 Release 实跑异步双答、超时后双答、异步 Bool 和真实查询。直接调用 MediaRemote.current 与播放状态符号，并在 PlaybackQueue 经 begin 进入 SystemPlayer.current，使用 stillRecording 返回 false 阻止发送暂停命令。允许无播放器时返回 unknown。全套 114 项通过。
+- 热键增加 AppKit 全局热备，与 Quartz、本地监听共用去重和按住判断。主控台出现时刷新，Dock 重开复用单窗口入口。三路重复事件测试通过。未启动可见应用，未实测窗口焦点、物理按键、麦克风及媒体暂停续播。
+
+## 前次静默盲审记录（bb1c406）
+
 现场已知辅助功能获准、当时安全输入关闭。旧版把全局事件观察者注册成功当成按键已送达，且首次麦克风授权期间松手会直接返回。这两处均能解释“已就绪却没气泡”。没有现场事件轨迹，无法断定是哪一步失效。输入监控没有独立 TCC 记录也不足以证明有效权限被拒绝。
 
 以下行号指本次修复后的源码，文件按 Sources 下的文件名定位。

@@ -32,12 +32,16 @@ import SwiftUI
       self, selector: #selector(show), name: Self.reveal, object: Bundle.main.bundleIdentifier)
   }
   @objc private func show(_ notification: Notification) {
+    revealConsole()
+  }
+
+  private func revealConsole() {
     reopen?()
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    if !flag { reopen?() }
-    return true
+    revealConsole()
+    return reopen == nil
   }
 }
