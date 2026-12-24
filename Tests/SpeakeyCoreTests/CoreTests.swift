@@ -7,19 +7,19 @@ import Testing
   for t in [SpeakeyTheme.dark, .light] {
     for rgb in [
       t.base, t.side, t.card, t.raised, t.text, t.secondary, t.muted, t.border, t.accent,
-      t.accentInk, t.input,
+      t.accentInk, t.input, t.shadow,
     ] {
       #expect(rgb >> 16 <= (rgb >> 8 & 255))
       #expect((rgb >> 8 & 255) <= (rgb & 255))
     }
   }
-  #expect(SpeakeyTheme.dark.base == 0x090B0F)
-  #expect(SpeakeyTheme.light.base == 0xF4F6FA)
+  #expect(SpeakeyTheme.dark.base == 0x0A0C10)
+  #expect(SpeakeyTheme.light.base == 0xF6F8FB)
 }
 @Test func monochromeContrast() {
-  #expect(SpeakeyTheme.dark.accent == 0xF1F5F9)
+  #expect(SpeakeyTheme.dark.accent == 0xF8FAFC)
   #expect(SpeakeyTheme.light.accent == 0x0F172A)
-  #expect(SpeakeyTheme.dark.accentInk == 0x090B0F)
+  #expect(SpeakeyTheme.dark.accentInk == 0x0A0C10)
   #expect(SpeakeyTheme.light.accentInk == 0xFFFFFF)
   #expect(SpeakeyTheme.dark.input == 0x0C0F15)
   #expect(SpeakeyTheme.light.input == 0xF3F5F9)
@@ -205,4 +205,25 @@ private struct Disconnected: ASRProvider {
   state.show("提示", at: start)
   state.show("", at: start)
   #expect(state.message.isEmpty && state.deadline == nil)
+}
+
+@Test func inkPaperAndShadows() {
+  let dark = SpeakeyTheme.dark
+  let white = SpeakeyTheme.light
+  #expect(dark.card == 0x12151D && dark.side == dark.card)
+  #expect(white.card == 0xFFFFFF && white.side == white.card)
+  #expect(dark.shadow == 0x263042 && white.shadow == 0x0F172A)
+  #expect(dark.border == 0xE2E8F0 && dark.lineOpacity == 0.72)
+  #expect(white.border == 0x0F172A && white.lineOpacity == 1)
+  #expect(dark.dotOpacity == 0.06 && white.dotOpacity == 0.065)
+}
+
+@Test func compactBubbleHasShadowClearance() {
+  typealias M = ComicHUDMetrics
+  #expect(M.bodyWidth == 168 && M.bodyHeight == 30 && M.tail == 6)
+  #expect(M.waveWidth == 64 && M.waveHeight == 16)
+  #expect(M.panelWidth == 220 && M.panelHeight == 80)
+  let margin = M.offset + M.outline / 2
+  #expect(M.panelHeight >= M.bodyHeight + M.tail + 3 + 26 + 2 * margin)
+  #expect(M.panelWidth > M.bodyWidth + 2 * margin)
 }

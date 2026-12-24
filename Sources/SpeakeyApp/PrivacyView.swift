@@ -44,7 +44,7 @@ struct StyleEditor: View {
   let s: Session
   @State var style: StyleProfile
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 6) {
       Text(style.apps).bold()
       TextField("风格要求", text: $style.instruction, axis: .vertical).lineLimit(2...4).speakeyInput(
         s.palette)

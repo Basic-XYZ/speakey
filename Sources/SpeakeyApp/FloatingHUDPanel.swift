@@ -1,138 +1,11 @@
 import SpeakeyCore
 import SwiftUI
 
-extension Color {
-  init(rgb: Int) {
-    self.init(
-      .sRGB, red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255,
-      blue: Double(rgb & 255) / 255)
-  }
-}
-struct Palette {
-  let base, side, card, raised, ink, sub, line, accent, accentInk, input: Color
-  init(_ prefs: Preferences) {
-    let t = prefs.light ? SpeakeyTheme.light : .dark
-    base = Color(rgb: t.base)
-    side = Color(rgb: t.side)
-    card = Color(rgb: t.card)
-    raised = Color(rgb: t.raised)
-    ink = Color(rgb: t.text)
-    sub = Color(rgb: t.secondary)
-    line = Color(rgb: t.border).opacity(0.11)
-    accent = Color(rgb: t.accent)
-    accentInk = Color(rgb: t.accentInk)
-    input = Color(rgb: t.input)
-  }
-}
-struct AcousticMatrixView: View {
-  let bus: AudioLevelBus, phase: Phase, demo: Bool, color: Color
-  @State private var origin = Date()
-  var body: some View {
-    TimelineView(.animation(minimumInterval: 1 / 120.0, paused: phase == .injected)) { clock in
-      let t = clock.date.timeIntervalSince(origin)
-      let levels = bus.read()
-      Canvas { context, size in
-        let pitch = size.width / 16
-        for x in 0..<16 {
-          let d = abs(Double(x) - 7.5)
-          let energy =
-            demo
-            ? 0.48 + 0.26 * sin(t * 5 + d * 1.4) + 0.21 * cos(t * 8 - d * 2.2)
-            : Double(levels[x] + levels[15 - x]) * 0.5
-          for y in 0..<5 {
-            let row = Double(abs(y - 2))
-            let power: Double
-            switch phase {
-            case .wake: power = exp(-pow(d - t * 20, 2) / 5 - row * row)
-            case .listening: power = min(1, max(0, energy * 3.4 - row + 0.16))
-            case .polishing:
-              power =
-                exp(
-                  -pow(Double(x) - (t * 12).truncatingRemainder(dividingBy: 20) + 2, 2) / 10 - row
-                    * row * 1.8) + (y == 2 ? 0.21 : 0)
-            case .injected:
-              power = (x >= 5 && x <= 7 && y == x - 3 || x > 7 && x <= 11 && y == 11 - x) ? 1 : 0
-            case .offline: power = y == 2 ? 0.7 + 0.25 * sin(t * 3 + d) : 0
-            }
-            let radius = pitch * (0.13 + power * 0.14)
-            let rect = CGRect(
-              x: (Double(x) + 0.5) * pitch - radius,
-              y: size.height / 2 + Double(y - 2) * pitch - radius, width: radius * 2,
-              height: radius * 2)
-            context.fill(Path(ellipseIn: rect), with: .color(color.opacity(0.13 + power * 0.87)))
-          }
-        }
-      }
-    }.aspectRatio(16 / 5.0, contentMode: .fit).onChange(of: phase) { origin = Date() }
-  }
-}
-struct AutoLearnToastView: View {
-  let session: Session, term: Term
-  var body: some View {
-    HStack {
-      Image(systemName: "sparkles")
-      Text((session.demo ? "示例 · " : "学到新词 · ") + term.word).lineLimit(1)
-      Button("确认") { session.resolve(term, confirm: true) }.chip(session.palette, true)
-      Button("撤销") { session.resolve(term, confirm: false) }.foregroundStyle(session.palette.accent)
-    }
-    .padding(12).background(session.palette.raised, in: Capsule())
-  }
-}
-struct Island: View {
-  let session: Session
-  @State var visible = false
-  var body: some View {
-    let p = session.palette
-    let mode = session.phase ?? .wake
-    let tint = p.accent
-    VStack(spacing: 6) {
-      if let term = session.learned {
-        AutoLearnToastView(session: session, term: term)
-      } else {
-        HStack(spacing: 16) {
-          Text(mode == .offline ? "LOCAL" : session.scope.rawValue).font(
-            .system(size: 11, weight: .bold, design: .monospaced)
-          ).foregroundStyle(tint)
-          AcousticMatrixView(bus: session.capture.bus, phase: mode, demo: session.demo, color: tint)
-            .frame(width: 120)
-          Text(mode.rawValue).font(.caption).foregroundStyle(p.sub)
-        }.padding(.horizontal, 20).padding(.vertical, 10).background {
-          Canvas { context, size in
-            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2)
-            let outline = Path(roundedRect: rect, cornerRadius: rect.height / 2)
-            context.fill(outline, with: .color(p.side))
-            context.stroke(outline, with: .color(p.line), lineWidth: 1)
-          }.shadow(color: .black.opacity(0.24), radius: 6, y: 3)
-        }
-        if mode == .polishing || mode == .offline {
-          Text(mode == .offline ? session.localMessage : "正在按语境整理表达").font(.caption).lineLimit(1)
-            .padding(7)
-            .background(p.card, in: Capsule())
-        }
-      }
-    }.foregroundStyle(p.ink).buttonStyle(.plain).focusEffectDisabled().tint(p.accent).scaleEffect(
-      visible ? 1 : 0.65
-    ).opacity(
-      visible ? 1 : 0
-    )
-    .offset(y: mode == .injected ? -7 : 0).animation(
-      .spring(duration: 0.38, bounce: 0.3), value: visible
-    ).animation(.easeOut(duration: 0.25), value: mode)
-    .task(id: session.phase) {
-      visible = true
-      if mode == .injected {
-        try? await Task.sleep(for: .milliseconds(485))
-        if !Task.isCancelled && session.learned == nil { visible = false }
-      }
-    }
-    .onChange(of: session.learned?.id) { if session.learned != nil { visible = true } }
-    .frame(width: 340, height: 144)
-  }
-}
 final class FloatingHUDPanel: NSPanel {
   init(_ session: Session) {
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 340, height: 144),
+      contentRect: NSRect(
+        x: 0, y: 0, width: ComicHUDMetrics.panelWidth, height: ComicHUDMetrics.panelHeight),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     isOpaque = false
     hasShadow = false
@@ -149,8 +22,201 @@ final class FloatingHUDPanel: NSPanel {
   override var canBecomeKey: Bool { false }
   func displayIsland() {
     if let screen = NSScreen.main?.visibleFrame {
-      setFrameOrigin(.init(x: screen.midX - 170, y: screen.minY + 48))
+      setFrameOrigin(.init(x: screen.midX - ComicHUDMetrics.panelWidth / 2, y: screen.minY + 48))
     }
     orderFrontRegardless()
+  }
+}
+
+extension Phase {
+  fileprivate var lettering: String {
+    switch self {
+    case .wake: "啵！"
+    case .listening: "聆听!"
+    case .polishing: "润色…"
+    case .injected: "上屏!"
+    case .offline: "离线!"
+    }
+  }
+}
+
+// Only this canvas polls the non-observable bus. No meter samples enter Session.
+struct AcousticMatrixView: View {
+  let bus: AudioLevelBus, phase: Phase, demo: Bool, color: Color
+  @State private var origin = Date()
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1 / 120.0)) { clock in
+      let time = max(0, clock.date.timeIntervalSince(origin))
+      let levels = bus.read()
+      Canvas { ctx, actual in
+        // Use the same vector geometry at desktop and console scales.
+        let size = CGSize(width: 136, height: 42)
+        ctx.scaleBy(x: actual.width / size.width, y: actual.height / size.height)
+        let mid = CGPoint(x: size.width / 2, y: size.height / 2)
+        let pitch = size.width / 16
+        switch phase {
+        case .listening:
+          for index in 0..<16 {
+            let i = Double(index)
+            let voice = 0.49 + 0.29 * sin(i * 0.92 + time * 6) + 0.14 * cos(i * 2.37 - time * 9)
+            let level = demo ? voice : Double(levels[index])
+            let height = 4 + min(1, level) * (size.height - 14)
+            let x = (i + 0.5) * pitch
+            let rect = CGRect(
+              x: x - pitch * 0.33, y: mid.y - height / 2, width: pitch * 0.66, height: height)
+            ctx.fill(Path(roundedRect: rect, cornerRadius: 1.4), with: .color(color))
+            if level > 0.30 {
+              let peak = CGRect(
+                x: rect.minX, y: rect.minY - 4 - 1.5 * abs(sin(time * 11 + i)), width: rect.width,
+                height: 2.3)
+              ctx.fill(Path(peak), with: .color(color))
+            }
+          }
+        case .polishing:
+          let cursor = (time * 15).truncatingRemainder(dividingBy: 22) - 3
+          for column in 0..<16 {
+            let x = Double(column)
+            let power = exp(-pow(x - cursor, 2) / 7)
+            for row in -2...2 {
+              let d = Double(abs(row))
+              let radius = 0.85 + (row == 0 ? 0.6 : 0) + power * (2.3 - 0.46 * d)
+              let dot = CGRect(
+                x: (x + 0.5) * pitch - radius, y: mid.y + Double(row) * 7 - radius,
+                width: 2 * radius, height: 2 * radius)
+              ctx.fill(
+                Path(ellipseIn: dot),
+                with: .color(color.opacity(min(1, 0.26 + power + (row == 0 ? 0.38 : 0)))))
+            }
+          }
+        case .wake, .injected, .offline:
+          let wake = phase == .wake
+          let finish = phase == .injected
+          let pulse = wake ? 1 + 0.18 * sin(time * 20) : 1
+          for dir: CGFloat in [-1, 1] {
+            for j in -1...1 {
+              let y = CGFloat(j)
+              let start = mid.x + dir * (finish ? 30 : 17) * pulse
+              let end = mid.x + dir * (mid.x - abs(y) * 10 - 2)
+              var ray = Path()
+              ray.move(to: .init(x: start, y: mid.y + y * 6 - 1.6))
+              ray.addLine(to: .init(x: end, y: mid.y + y * 14))
+              ray.addLine(to: .init(x: start, y: mid.y + y * 6 + 1.6))
+              ray.closeSubpath()
+              ctx.fill(ray, with: .color(color.opacity(phase == .offline ? 0.5 : 1)))
+            }
+          }
+          var mark = Path()
+          if finish {
+            mark.move(to: .init(x: -22, y: 0))
+            mark.addLine(to: .init(x: -14, y: -4))
+            mark.addLine(to: .init(x: -6, y: 5))
+            mark.addQuadCurve(to: .init(x: 24, y: -19), control: .init(x: 6, y: -10))
+            mark.addQuadCurve(to: .init(x: -6, y: 17), control: .init(x: 3, y: 3))
+            mark.closeSubpath()
+          } else {
+            let count = wake ? 16 : 8
+            for i in 0..<count {
+              let angle = 2 * CGFloat.pi * CGFloat(i) / CGFloat(count)
+              let radius: CGFloat = i.isMultiple(of: 2) ? 14 : 6
+              let point = CGPoint(x: radius * cos(angle), y: radius * sin(angle))
+              if i == 0 { mark.move(to: point) } else { mark.addLine(to: point) }
+            }
+            mark.closeSubpath()
+          }
+          ctx.translateBy(x: mid.x, y: mid.y)
+          let scale = finish ? 1 + 0.23 * sin(time * 18) * exp(-time * 7) : pulse
+          ctx.scaleBy(x: scale, y: scale)
+          ctx.fill(mark, with: .color(color))
+        }
+      }
+    }.onChange(of: phase) { origin = Date() }.accessibilityHidden(true)
+  }
+}
+
+struct SpeechBubble: View {
+  typealias M = ComicHUDMetrics
+  let session: Session
+  var compact = false
+  var body: some View {
+    let p = session.palette
+    let phase = session.phase ?? .listening
+    HStack(spacing: compact ? 9 : 15) {
+      Text(phase == .offline ? "LOCAL" : session.scope.rawValue)
+        .font(.system(size: compact ? 9 : 12, weight: .black, design: .monospaced)).italic()
+        .frame(width: compact ? 36 : 54, height: compact ? 17 : 26)
+        .foregroundStyle(p.accentInk)
+        .inkPanel(
+          p, fill: p.accent, radius: compact ? 3 : 4, width: compact ? 1.2 : 1.8,
+          offset: compact ? 1 : 2
+        )
+        .rotationEffect(.degrees(-3))
+      AcousticMatrixView(
+        bus: session.capture.bus, phase: phase, demo: session.preview, color: p.accent
+      )
+      .frame(width: compact ? M.waveWidth : 136, height: compact ? M.waveHeight : 42)
+      Text(phase.lettering)
+        .font(.system(size: compact ? 10 : 15, weight: .black, design: .monospaced)).italic()
+        .lineLimit(1).fixedSize().frame(width: compact ? 30 : 50)
+    }
+    .frame(width: compact ? M.bodyWidth : 304, height: compact ? M.bodyHeight : 62)
+    .padding(.bottom, compact ? M.tail : 13)
+    .comicBubble(
+      p, fill: p.card, tail: compact ? M.tail : 13, width: compact ? M.outline : 2.5,
+      offset: compact ? M.offset : 4
+    )
+    .foregroundStyle(p.ink).accessibilityElement(children: .combine)
+  }
+}
+struct AutoLearnToastView: View {
+  let session: Session, term: Term
+  var body: some View {
+    let p = session.palette
+    HStack(spacing: 6) {
+      Text("✦ 学会啦 · " + term.word).lineLimit(1).truncationMode(.middle)
+      Button {
+        session.resolve(term, confirm: true)
+      } label: {
+        Text("确认").foregroundStyle(p.accentInk).padding(.horizontal, 5).frame(height: 18)
+          .background(p.accent, in: RoundedRectangle(cornerRadius: 3))
+      }.fixedSize()
+      Button("撤销") { session.resolve(term, confirm: false) }.fixedSize()
+    }.font(.system(size: 10, weight: .bold)).padding(.horizontal, 9).frame(height: 30)
+      .padding(.bottom, 6).comicBubble(p, fill: p.card, tail: 6, width: 1.9, offset: 2.75).frame(
+        maxWidth: 198)
+  }
+}
+struct Island: View {
+  let session: Session
+  @State private var visible = false
+  var body: some View {
+    let p = session.palette
+    let mode = session.phase
+    VStack(spacing: 3) {
+      if let term = session.learned {
+        AutoLearnToastView(session: session, term: term)
+      } else {
+        SpeechBubble(session: session, compact: true)
+        if mode == .polishing || mode == .offline {
+          Text(mode == .offline ? session.localMessage : "正在整理表达…")
+            .font(.system(size: 10, weight: .bold)).lineLimit(1).truncationMode(.tail)
+            .padding(.horizontal, 9).frame(height: 21).padding(.bottom, 5)
+            .comicBubble(p, fill: p.card, tail: 5, width: 1.8, offset: 2.5).frame(maxWidth: 184)
+            .offset(x: 6)
+        }
+      }
+    }.foregroundStyle(p.ink).buttonStyle(.plain).focusEffectDisabled().tint(p.accent)
+      .scaleEffect(visible ? 1 : 0.55).opacity(visible ? 1 : 0)
+      .offset(y: mode == .injected ? -4 : 0)
+      .animation(.spring(duration: 0.32, bounce: 0.3), value: visible)
+      .animation(.spring(duration: 0.23, bounce: 0.18), value: mode)
+      .task(id: mode) {
+        visible = mode != nil || session.learned != nil
+        if mode == .injected {
+          try? await Task.sleep(for: .milliseconds(480))
+          if !Task.isCancelled && session.learned == nil { visible = false }
+        }
+      }
+      .onChange(of: session.learned?.id) { if session.learned != nil { visible = true } }
+      .frame(width: ComicHUDMetrics.panelWidth, height: ComicHUDMetrics.panelHeight)
   }
 }

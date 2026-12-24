@@ -25,28 +25,27 @@ private struct Chip: ViewModifier {
   let p: Palette, selected: Bool
   @Environment(\.isEnabled) private var enabled
   func body(content: Content) -> some View {
-    content.focusEffectDisabled().font(.system(size: 12, weight: selected ? .semibold : .medium))
+    content.focusEffectDisabled().font(.system(size: 12, weight: selected ? .heavy : .semibold))
       .foregroundStyle(selected ? p.accentInk : p.sub)
       .padding(.horizontal, 13).padding(.vertical, 8)
-      .background(selected ? p.accent : p.raised, in: Capsule())
-      .overlay(Capsule().strokeBorder(selected ? .clear : p.line))
-      .opacity(enabled ? 1 : 0.46).contentShape(Capsule())
+      .inkPanel(
+        p, fill: selected ? p.accent : p.raised, radius: 9, width: selected ? 2 : 1.4,
+        offset: selected ? 2.5 : 0
+      )
+      .opacity(enabled ? 1 : 0.46).contentShape(Rectangle())
   }
 }
 
 private struct InputSurface: ViewModifier {
   let p: Palette
   @FocusState private var focused: Bool
-  @Environment(\.displayScale) var scale
   func body(content: Content) -> some View {
     content.textFieldStyle(.plain).focusEffectDisabled().focused($focused)
       .font(.system(size: 13)).foregroundStyle(p.ink).tint(p.accent)
       .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 38)
-      .background(p.input, in: RoundedRectangle(cornerRadius: 10))
-      .overlay(
-        RoundedRectangle(cornerRadius: 10).strokeBorder(
-          focused ? p.accent : p.sub.opacity(0.36), lineWidth: focused ? 1.5 : 1 / scale
-        ).allowsHitTesting(false)
+      .inkPanel(
+        p, fill: p.input, radius: 10, width: focused ? 2.4 : 1.8, offset: focused ? 2.5 : 0,
+        stroke: focused ? p.accent : p.line
       )
       .animation(.easeOut(duration: 0.16), value: focused)
       .contentShape(Rectangle()).onTapGesture { focused = true }
@@ -69,12 +68,14 @@ struct SpeakeySwitch: ToggleStyle {
       configuration.isOn.toggle()
     } label: {
       HStack(spacing: 10) {
-        Capsule().fill(configuration.isOn ? p.accent : p.sub.opacity(0.34)).frame(
+        Capsule().fill(configuration.isOn ? p.accent : p.input).overlay(
+          Capsule().strokeBorder(p.line, lineWidth: 1.8)
+        ).frame(
           width: 34, height: 20
         )
         .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-          Circle().fill(configuration.isOn ? p.accentInk : Color.white).frame(width: 16, height: 16)
-            .padding(2)
+          Circle().fill(configuration.isOn ? p.accentInk : p.sub).frame(width: 14, height: 14)
+            .padding(3)
         }.animation(.easeOut(duration: 0.16), value: configuration.isOn)
         configuration.label
       }.contentShape(Rectangle())
@@ -94,9 +95,10 @@ struct FloatingToast: View {
         Text(message).font(.system(size: 13, weight: .semibold)).lineLimit(2)
         Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
       }.padding(.horizontal, 17).padding(.vertical, 11).foregroundStyle(p.accentInk)
-        .background(p.accent, in: Capsule()).contentShape(Capsule())
+        .padding(.bottom, 8).comicBubble(p, fill: p.accent, tail: 9, width: 2, offset: 3)
+        .contentShape(ComicBubbleShape(tail: 9))
     }.buttonStyle(.plain).focusEffectDisabled().accessibilityHint("点击关闭")
-      .shadow(color: .black.opacity(0.18), radius: 10, y: 5).padding(.horizontal, 24).padding(
+      .padding(.horizontal, 24).padding(
         .top, 26)
   }
 }

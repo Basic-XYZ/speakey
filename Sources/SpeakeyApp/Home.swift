@@ -14,7 +14,7 @@ struct Home: View {
       HStack { status }
       VStack(alignment: .leading) { status }
     }
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: 13) {
       HStack {
         Label("实时试说", systemImage: "waveform").font(.headline)
         Spacer()
@@ -27,15 +27,19 @@ struct Home: View {
         }.chip(p, true).disabled(s.demo || (!s.idle && !s.recording))
           .padding(.trailing, 10)
       }
-      HStack(spacing: 22) {
-        Text(s.scope.rawValue).font(.system(.caption, design: .monospaced).bold()).foregroundStyle(
-          p.accent)
-        AcousticMatrixView(
-          bus: s.capture.bus, phase: s.phase ?? .listening, demo: s.preview, color: p.accent
-        ).frame(width: 202)
-        Text(s.localMode?.rawValue ?? s.phase?.rawValue ?? "预览").foregroundStyle(p.sub)
-      }.frame(maxWidth: .infinity).padding(12).background(
-        p.base, in: RoundedRectangle(cornerRadius: 13))
+      ZStack {
+        RoundedRectangle(cornerRadius: 9).fill(p.base)
+        PrintDots(color: p.line.opacity(0.14), step: 6).clipShape(RoundedRectangle(cornerRadius: 9))
+        HStack {
+          SpeedMarks(p: p).frame(width: 62, height: 46)
+          Spacer()
+          SpeedMarks(p: p).frame(width: 62, height: 46).scaleEffect(x: -1)
+        }.padding(.horizontal, 14)
+        SpeechBubble(session: s)
+      }.frame(height: 104)
+        .overlay(
+          RoundedRectangle(cornerRadius: 9).strokeBorder(
+            p.line.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
       Group {
         HStack {
           Text("原话").foregroundStyle(p.sub)
@@ -66,15 +70,22 @@ struct Home: View {
         HStack(alignment: .bottom, spacing: 10) {
           ForEach(0..<7, id: \.self) { i in
             VStack {
-              RoundedRectangle(cornerRadius: 4).fill(p.accent.opacity(i == 6 ? 1 : 0.38)).frame(
-                height: max(2, 68 * Double(days[i]) / Double(max(1, days.max()!)))
-              ).help("\(days[i]) 字")
+              RoundedRectangle(cornerRadius: 3).fill(i == 6 ? p.accent : p.input)
+                .overlay {
+                  if i != 6 {
+                    PrintDots(color: p.line.opacity(0.52), step: 5).clipShape(
+                      RoundedRectangle(cornerRadius: 3))
+                  }
+                }
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(p.line, lineWidth: 1.8))
+                .frame(height: max(3, 68 * Double(days[i]) / Double(max(1, days.max()!))))
+                .help("\(days[i]) 字")
               Text(
                 i == 6
                   ? "今天"
                   : Calendar.current.date(byAdding: .day, value: i - 6, to: Date())!.formatted(
                     .dateTime.day())
-              ).font(.caption2).foregroundStyle(p.sub)
+              ).font(.caption2).lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(p.sub)
             }
           }
         }.frame(height: 92, alignment: .bottom)
@@ -82,7 +93,7 @@ struct Home: View {
       VStack(alignment: .leading, spacing: 12) {
         Text("个人化熟悉度").font(.headline)
         Text("\(example && s.terms.isEmpty ? 68:familiarity)%").font(
-          .system(size: 26, weight: .semibold, design: .rounded))
+          .system(size: 26, weight: .black, design: .rounded))
         Meter(ratio: Double(example && s.terms.isEmpty ? 68 : familiarity) / 100, p: p)
         Text("确认常用词，让专有名词更准确").font(.caption).foregroundStyle(p.sub)
       }.frame(height: 122).card(p)
@@ -99,7 +110,7 @@ struct Home: View {
   func metric(_ name: String, _ value: String, _ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(name).foregroundStyle(p.sub)
-      Text(value).font(.system(size: 25, weight: .semibold, design: .rounded))
+      Text(value).font(.system(size: 25, weight: .black, design: .rounded))
       Text(detail).foregroundStyle(p.sub).font(.caption)
     }.card(p)
   }
@@ -109,9 +120,27 @@ struct Meter: View {
   let ratio: Double, p: Palette
   var body: some View {
     GeometryReader { geo in
-      Capsule().fill(p.line).overlay(alignment: .leading) {
-        Capsule().fill(p.accent).frame(width: geo.size.width * ratio)
+      RoundedRectangle(cornerRadius: 2).fill(p.input).overlay(alignment: .leading) {
+        Rectangle().fill(p.accent).frame(width: geo.size.width * ratio)
+      }.clipShape(RoundedRectangle(cornerRadius: 2))
+        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(p.line, lineWidth: 1.5))
+    }.frame(height: 9)
+  }
+}
+
+private struct SpeedMarks: View {
+  let p: Palette
+  var body: some View {
+    Canvas { ctx, size in
+      for index in -2...2 {
+        let y = Double(index)
+        var path = Path()
+        path.move(to: .init(x: 0, y: size.height / 2 + y * 10 - 1.5))
+        path.addLine(to: .init(x: size.width - abs(y) * 13, y: size.height / 2 + y * 5))
+        path.addLine(to: .init(x: 0, y: size.height / 2 + y * 10 + 1.5))
+        path.closeSubpath()
+        ctx.fill(path, with: .color(p.line.opacity(0.6)))
       }
-    }.frame(height: 5)
+    }.allowsHitTesting(false)
   }
 }

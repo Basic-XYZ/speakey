@@ -1,13 +1,6 @@
 import SpeakeyCore
 import SwiftUI
 
-extension View {
-  func card(_ p: Palette) -> some View {
-    padding(18).frame(maxWidth: .infinity, alignment: .leading).background(
-      p.card, in: RoundedRectangle(cornerRadius: 16)
-    ).overlay(RoundedRectangle(cornerRadius: 16).stroke(p.line))
-  }
-}
 struct MainConsoleView: View {
   @Bindable var s: Session
   var p: Palette { s.palette }
@@ -16,10 +9,12 @@ struct MainConsoleView: View {
   var body: some View {
     HStack(spacing: 0) {
       sidebar
-      Divider()
+      Rectangle().fill(p.line).frame(width: 2).ignoresSafeArea()
       VStack(spacing: 16) {
         HStack {
-          Text(pages[s.page]).font(.system(size: 25, weight: .bold))
+          Text(pages[s.page]).font(.system(size: 27, weight: .black))
+          InkStamp(title: ["SPEAK!", "LOGS", "LEXICON", "ENGINES"][s.page], p: p).padding(
+            .leading, 5)
           Spacer()
         }
         GeometryReader { geo in
@@ -31,7 +26,9 @@ struct MainConsoleView: View {
               case 2: Lexicon(s: s, wide: geo.size.width >= 560)
               default: Engines(s: s)
               }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 20)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 2).padding(
+              .horizontal, 2
+            ).padding(.trailing, 5).padding(.bottom, 20)
           }.scrollIndicators(.hidden)
         }
       }.padding(.horizontal, 26).padding(.top, 34)
@@ -41,10 +38,13 @@ struct MainConsoleView: View {
               FloatingToast(message: s.notice, p: p) { s.notice = "" }.id(s.toast.revision)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
-          }.padding(.horizontal, 126)
+          }.padding(.leading, 190).padding(.trailing, 24)
             .animation(.spring(duration: 0.32, bounce: 0.16), value: s.toast.revision)
         }
-    }.frame(minWidth: 760, minHeight: 650).background(p.base).foregroundStyle(p.ink).buttonStyle(
+    }.frame(minWidth: 760, minHeight: 650).background {
+      p.base.overlay { PrintDots(color: p.dot) }.ignoresSafeArea()
+    }
+    .foregroundStyle(p.ink).buttonStyle(
       .plain
     ).focusEffectDisabled().toggleStyle(SpeakeySwitch(p: p)).tint(p.accent).preferredColorScheme(
       s.prefs.light ? .light : .dark)
@@ -52,9 +52,11 @@ struct MainConsoleView: View {
   var sidebar: some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 10) {
-        SpeakeyBrandMark()
+        SpeakeyBrandMark().frame(width: 42, height: 42).inkPanel(
+          p, fill: .black, radius: 11, width: 2, offset: 3
+        ).rotationEffect(.degrees(-3))
         VStack(alignment: .leading) {
-          Text("Speakey").font(.title2.bold())
+          Text("Speakey").font(.system(size: 21, weight: .black, design: .rounded)).italic()
           Text("快语").foregroundStyle(p.sub).font(.caption)
         }
       }.padding(.bottom, 26)
@@ -63,14 +65,19 @@ struct MainConsoleView: View {
           s.page = i
           s.notice = ""
         } label: {
-          HStack(spacing: 12) {
+          HStack(spacing: 8) {
             Image(systemName: symbols[i]).frame(width: 20)
-            Text(pages[i])
-            Spacer()
-          }.font(.system(size: 14, weight: i == s.page ? .bold : .medium)).padding(12)
+            Text(pages[i]).lineLimit(1).fixedSize()
+            Spacer(minLength: 1)
+            if i == s.page { Text("★").font(.system(size: 14, weight: .heavy)) }
+          }.font(.system(size: 14, weight: i == s.page ? .bold : .medium)).padding(.horizontal, 10)
+            .padding(.vertical, 12)
             .foregroundStyle(
               i == s.page ? p.accentInk : p.sub
-            ).background(i == s.page ? p.accent : Color.clear, in: Capsule())
+            ).inkPanel(
+              p, fill: i == s.page ? p.accent : Color.clear, radius: 9, width: i == s.page ? 2 : 0,
+              offset: i == s.page ? 3 : 0
+            )
             .contentShape(Rectangle())
         }.focusEffectDisabled().accessibilityAddTraits(i == s.page ? .isSelected : [])
       }
@@ -80,8 +87,8 @@ struct MainConsoleView: View {
           Button {
             s.prefs.light = light
           } label: {
-            Label(light ? "亮色" : "暗色", systemImage: light ? "sun.max" : "moon").font(
-              .caption.weight(.medium)
+            Label(light ? "白纸" : "暗墨", systemImage: light ? "sun.max" : "moon").font(
+              .caption.weight(.bold)
             )
             .foregroundStyle(s.prefs.light == light ? p.accentInk : p.sub).frame(
               maxWidth: .infinity
@@ -92,7 +99,7 @@ struct MainConsoleView: View {
             .contentShape(Rectangle())
           }.focusEffectDisabled().accessibilityAddTraits(s.prefs.light == light ? .isSelected : [])
         }
-      }.padding(4).background(p.base, in: RoundedRectangle(cornerRadius: 11))
+      }.padding(4).inkPanel(p, fill: p.card, radius: 11, width: 1.8, offset: 2)
       VStack(alignment: .leading, spacing: 10) {
         Label(s.global ? "全局热键已就绪" : "仅应用内可用", systemImage: "keyboard").font(.caption)
           .foregroundStyle(p.sub)
@@ -106,7 +113,7 @@ struct MainConsoleView: View {
           }.font(.caption).foregroundStyle(p.accent)
         }
       }.card(p)
-    }.padding(16).padding(.top, 22).frame(width: 198).background(p.side)
+    }.padding(17).padding(.top, 22).frame(width: 198).background(p.side)
   }
 }
 struct HotkeyPicker: View {

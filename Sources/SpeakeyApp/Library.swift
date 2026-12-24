@@ -39,11 +39,13 @@ struct Lexicon: View {
       columns: Array(repeating: GridItem(.flexible(), spacing: 20), count: wide ? 2 : 1), spacing: 0
     ) {
       ForEach(Array(rows.enumerated()), id: \.element.id) { i, term in
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
           Text(String(format: "%02d", i + 1)).font(.system(.caption, design: .monospaced).bold())
-            .foregroundStyle(i < 3 && order == .hot ? p.accent : p.sub).frame(width: 25, height: 22)
+            .foregroundStyle(i < 3 && order == .hot ? p.accentInk : p.sub).frame(
+              width: 25, height: 22
+            )
             .background(
-              i < 3 && order == .hot ? p.raised : Color.clear, in: RoundedRectangle(cornerRadius: 5)
+              i < 3 && order == .hot ? p.accent : Color.clear, in: RoundedRectangle(cornerRadius: 3)
             )
           Text(term.label).lineLimit(1).help(term.label)
           Spacer()
@@ -66,8 +68,8 @@ struct Lexicon: View {
               Image(systemName: "xmark").font(.caption)
             }.help(term.pending ? "撤销" : "删除")
           }
-        }.frame(height: 41).overlay(alignment: .bottom) {
-          Rectangle().fill(p.line).frame(height: 1)
+        }.frame(height: 36).overlay(alignment: .bottom) {
+          Rectangle().fill(p.line.opacity(0.52)).frame(height: 1)
         }
       }
     }.card(p)

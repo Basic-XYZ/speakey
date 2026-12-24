@@ -70,8 +70,9 @@ struct Engines: View {
               maxWidth: .infinity
             ).padding(10)
               .foregroundStyle(i == selected ? p.accentInk : p.sub)
-              .background(
-                i == selected ? p.accent : p.raised, in: RoundedRectangle(cornerRadius: 10)
+              .inkPanel(
+                p, fill: i == selected ? p.accent : p.raised, radius: 8,
+                width: i == selected ? 2 : 1.4, offset: i == selected ? 3 : 0
               )
               .contentShape(Rectangle())
           }.focusEffectDisabled().accessibilityAddTraits(i == selected ? .isSelected : [])
