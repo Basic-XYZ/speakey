@@ -9,7 +9,7 @@ import Testing
   defer { try? FileManager.default.removeItem(at: dir) }
   let path = dir.appending(path: "memory.sqlite").path
   let first = try MemoryStore(path: path)
-  #expect(try await first.pragma() == ["1", "1", "wal"])
+  #expect(try await first.pragma() == ["2", "1", "wal"])
   #expect(try await first.terms().isEmpty)
   var styles = try await first.styles()
   #expect(styles.count == 3)

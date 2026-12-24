@@ -34,11 +34,21 @@ private final class Database {
     try run("PRAGMA foreign_keys=ON")
     try transaction {
       let version = try run("PRAGMA user_version")[0][0]
-      guard ["0", "1"].contains(version) else { throw MemoryError.version }
+      guard ["0", "1", "2"].contains(version) else { throw MemoryError.version }
       if version == "0" {
         for statement in Self.v1 { try run(statement) }
         for style in StyleProfile.defaults { try save(style) }
         try run("PRAGMA user_version=1")
+      }
+      if version != "2" {
+        try run("ALTER TABLE records ADD COLUMN app_name TEXT NOT NULL DEFAULT ''")
+        for row in try run("SELECT DISTINCT bundle_id FROM records") {
+          try run(
+            "UPDATE records SET app_name=? WHERE bundle_id=?",
+            [Record.applicationName("", bundleID: row[0]), row[0]])
+        }
+        try run("CREATE INDEX by_application ON records(app_name,created_ms DESC)")
+        try run("PRAGMA user_version=2")
       }
     }
   }
@@ -187,10 +197,11 @@ public actor MemoryStore {
     let fixes = String(decoding: try JSONEncoder().encode(r.fixes), as: UTF8.self)
     try db.transaction {
       try db.run(
-        "INSERT INTO records VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+        "INSERT INTO records VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
         [
           r.id.uuidString, r.raw, r.pass1, r.result, r.scope.rawValue, r.bundleID,
           String(r.latencyMS), fixes, r.date.ms, String(r.seconds),
+          Record.applicationName(r.appName, bundleID: r.bundleID),
         ])
       guard sqlite3_changes(db.db) == 1 else { return }
       for id in hits {
@@ -223,8 +234,41 @@ public actor MemoryStore {
     result.wpm = seconds > 0 ? Int(Double(result.daily.reduce(0, +)) * 12 / seconds) : 0
     return result
   }
+  public func applicationNames() throws -> [String] {
+    try db.run(
+      "SELECT app_name FROM records GROUP BY app_name ORDER BY count(*) DESC,max(created_ms) DESC,app_name"
+    ).map { $0[0] }
+  }
+
+  public func progression(now: Date = Date()) throws -> VoiceProgression {
+    let calendar = Calendar.current
+    var days = [Date: Int]()
+    var seconds = 0.0
+    var todaySeconds = 0.0
+    var corrections = 0
+    let rows = try db.run(
+      """
+      SELECT min(created_ms),sum(length(result)),sum(seconds),sum(raw<>result)
+      FROM records GROUP BY date(created_ms/1000.0,'unixepoch','localtime')
+      """)
+    for row in rows {
+      guard let chars = Int(row[1]), let duration = Double(row[2]), let changes = Int(row[3]) else {
+        throw MemoryError.invalid
+      }
+      let day = calendar.startOfDay(for: Date(ms: row[0]))
+      days[day, default: 0] += chars
+      if calendar.isDate(day, inSameDayAs: now) { todaySeconds += duration }
+      seconds += duration
+      corrections += changes
+    }
+    return VoiceProgression(
+      now: now, calendar: calendar, days: days,
+      todaySeconds: todaySeconds, totalSeconds: seconds, corrections: corrections)
+  }
+
   public func history(
-    query: String = "", scope: Scope = .ALL, corrected: Bool = false, limit: Int = 50,
+    query: String = "", scope: Scope = .ALL, appName: String? = nil, corrected: Bool = false,
+    limit: Int = 50,
     offset: Int = 0
   ) throws -> [Record] {
     var clauses = [String]()
@@ -232,6 +276,10 @@ public actor MemoryStore {
     if scope != .ALL {
       clauses.append("scope=?")
       args.append(scope.rawValue)
+    }
+    if let appName {
+      clauses.append("app_name=?")
+      args.append(appName)
     }
     if corrected { clauses.append("raw<>result") }
     if !query.isEmpty {
@@ -250,6 +298,7 @@ public actor MemoryStore {
       record.pass1 = row[2]
       record.id = id
       record.bundleID = row[5]
+      record.appName = row[10]
       record.latencyMS = latency
       record.date = Date(ms: row[8])
       record.fixes = try JSONDecoder().decode([AppliedFix].self, from: Data(row[7].utf8))

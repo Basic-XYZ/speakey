@@ -158,7 +158,7 @@ struct SpeechBubble: View {
         peakColor: p.peak
       )
       .frame(width: compact ? M.waveWidth : 136, height: compact ? M.waveHeight : 42)
-      Text(phase.lettering)
+      Text(session.phase == nil && !compact ? "预览" : phase.lettering)
         .font(.system(size: compact ? 10 : 15, weight: .black, design: .monospaced)).italic()
         .lineLimit(1).fixedSize().frame(width: compact ? 30 : 50)
     }

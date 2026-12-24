@@ -39,8 +39,10 @@ enum Phase: String, CaseIterable {
   var asrTime = [SpeechService: Int]()
   var llmTime = [String: Int]()
   var terms = [Term]()
-  var history = [Record]()
-  var statistics = Statistics([])
+  var progression = VoiceProgression()
+  var latest: Record?
+  var isTrial = false
+  var deletingTerm = false
   var learned: Term?
   var database: MemoryStore?
   var revision = 0
@@ -72,7 +74,6 @@ enum Phase: String, CaseIterable {
   private var held = false
   private var busy = false
   private var cutoff: Task<Void, Never>?
-  var sample = Record("嗯，给思微夫特加一个深色模式", "给 SwiftUI 加一个深色模式。", .CODE)
   init() {
     prefs = Preferences()
     if let data = UserDefaults.standard.data(forKey: "preferences") {
@@ -85,7 +86,7 @@ enum Phase: String, CaseIterable {
   }
   var palette: Palette { Palette(prefs) }
   var preview: Bool { demo || phase == nil }
-  var idle: Bool { !busy && ready }
+  var idle: Bool { !busy && ready && !deletingTerm }
   func install() {
     global = monitor.install(key: prefs.key, flags: .init(rawValue: prefs.flags)) {
       [weak self] down in
@@ -131,6 +132,7 @@ enum Phase: String, CaseIterable {
     panel?.orderOut(nil)
     phase = nil
     demo = false
+    isTrial = false
     busy = false
     recording = false
     localMode = nil
@@ -158,16 +160,8 @@ enum Phase: String, CaseIterable {
       }
       show(.polishing)
       try? await Task.sleep(for: .milliseconds(1100))
-      sample = Examples.records[0]
       show(.injected)
       try? await Task.sleep(for: .milliseconds(750))
-      if !terms.contains(where: { $0.word == "SwiftUI" }),
-        let term = Term("思微夫特 -> SwiftUI", .CODE, pending: true)
-      {
-        learned = term
-        try? await Task.sleep(for: .milliseconds(2500))
-        learned = nil
-      }
       close()
     }
   }
@@ -202,6 +196,8 @@ enum Phase: String, CaseIterable {
     let words = index.hot.build(harvester.snapshot(bundle)?.keywords ?? [])
     busy = true
     held = inject
+    isTrial = !inject
+    let appName = inject ? app?.localizedName ?? "" : "Speakey"
     notice = ""
     Task {
       defer {
@@ -255,14 +251,15 @@ enum Phase: String, CaseIterable {
               pass, scope, reference: harvester.snapshot(bundle), words: words)
           }
         } catch { notice = "润色失败，已保留本机纠偏结果" }
-        sample = Record(raw, result, scope, seconds: seconds)
-        sample.pass1 = pass.text
-        sample.bundleID = bundle
-        sample.fixes = pass.fixes
-        sample.latencyMS = Int(-start.timeIntervalSinceNow * 1000)
-        try await database.commitRecord(sample, hits: pass.hits)
+        var record = Record(raw, result, scope, seconds: seconds)
+        record.pass1 = pass.text
+        record.bundleID = bundle
+        record.appName = appName
+        record.fixes = pass.fixes
+        record.latencyMS = Int(-start.timeIntervalSinceNow * 1000)
+        try await database.commitRecord(record, hits: pass.hits)
         if let pcm, prefs.keepRecordings != false {
-          let recordID = sample.id
+          let recordID = record.id
           Task {
             do {
               try await archive.save(pcm, id: recordID)
@@ -270,10 +267,9 @@ enum Phase: String, CaseIterable {
             } catch { notice = "文字已保存，录音缓存写入或统计失败" }
           }
         }
-        history.insert(sample, at: 0)
+        latest = record
         recordVersion += 1
-        statistics = try await database.statistics()
-        if history.count > 100 { history.removeLast() }
+        Task { await refreshProgression() }
         if !pass.hits.isEmpty {
           Task {
             do { try await refreshTerms(database) } catch { notice = error.localizedDescription }
@@ -304,24 +300,5 @@ enum Phase: String, CaseIterable {
         }
       }
     }
-  }
-}
-enum Examples {
-  static let records = [
-    Record("嗯，给思微夫特加一个深色模式", "给 SwiftUI 加一个深色模式。", .CODE), Record("明天下午三点见", "明天下午三点见", .CHAT),
-    Record("请更新一下诺申里的排期", "请更新 Notion 里的排期。", .DOCS), Record("先把这个合到慢分支", "先把这个合到 main 分支。", .CODE),
-  ]
-  static let words = [
-    "Speakey", "思微夫特 -> SwiftUI", "Cursor", "飞书", "诺申 -> Notion", "CoreAudio", "WebSocket",
-    "DashScope", "艾克斯扣的 -> Xcode", "Keychain", "AppKit", "豆包 Seed", "OpenAI", "Claude", "快语",
-    "GitHub",
-  ].enumerated().compactMap { i, name in
-    Term(
-      name,
-      name == "飞书"
-        ? .CHAT
-        : name.contains("Notion") ? .DOCS : ["Speakey", "快语"].contains(name) ? .ALL : .CODE,
-      hits: max(1, 86 - i * 6),
-      created: Date().addingTimeInterval(Double(i - 20) * 3600), pending: i > 13)
   }
 }

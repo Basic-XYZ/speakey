@@ -43,6 +43,15 @@ public struct Term: Identifiable, Codable, Sendable {
 }
 public struct Record: Identifiable, Codable, Sendable {
   public var id = UUID(), date = Date(), raw: String, result: String, scope: Scope, seconds: Double
+  public var appName = ""
+  static func applicationName(_ name: String, bundleID: String) -> String {
+    let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !clean.isEmpty { return clean }
+    let suffix =
+      bundleID.components(separatedBy: ".").last?.trimmingCharacters(in: .whitespacesAndNewlines)
+      ?? ""
+    return suffix.isEmpty ? "其他应用" : suffix
+  }
   public var pass1: String, bundleID = "", latencyMS = 0, fixes = [AppliedFix]()
   public init(_ raw: String, _ result: String, _ scope: Scope, seconds: Double = 0) {
     self.raw = raw

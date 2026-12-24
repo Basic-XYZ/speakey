@@ -4,126 +4,166 @@ import SwiftUI
 struct Home: View {
   let s: Session
   var p: Palette { s.palette }
+  var stats: VoiceProgression { s.progression }
   var body: some View {
-    let example = s.history.isEmpty
-    let stats = s.statistics
-    let days = example ? [540, 940, 760, 1610, 990, 1260, 1842] : stats.daily
-    let speed = example ? 132 : stats.wpm
-    let familiarity = min(100, s.terms.filter { !$0.pending }.count * 2)
-    ViewThatFits {
-      HStack { status }
+    ViewThatFits(in: .horizontal) {
+      HStack { status }.fixedSize()
       VStack(alignment: .leading) { status }
     }
+    hero
+      .task {
+        if let last = stats.last7Days.last, !Calendar.current.isDateInToday(last.date) {
+          await s.refreshProgression()
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+        Task { await s.refreshProgression() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+        Task { await s.refreshProgression() }
+      }
+    HStack(spacing: 12) {
+      metric(
+        "今日字数", stats.todayChars.formatted() + " 字",
+        stats.todaySeconds > 0 ? String(format: "打字速度的 %.1f 倍", stats.speedRatio) : "开口后对比语速")
+      metric("累计省时", stats.savedMinutes.formatted() + " 分钟", "按每分钟打字 200 字")
+      metric("个人词库", "\(s.terms.filter { !$0.pending }.count) 条", "累计纠偏 \(stats.corrections) 次")
+    }
+    trial
+  }
+  @ViewBuilder var status: some View {
+    Label(s.prefs.service.rawValue, systemImage: "waveform").chip(p)
+    let model = s.prefs.models.first { $0.id == s.prefs.main }?.model
+    Label(s.prefs.polishing ? model ?? s.prefs.main : "润色已关闭", systemImage: "sparkles").chip(p)
+    Label(s.prefs.keyName + (s.global ? " · 全局已就绪" : " · 仅应用内"), systemImage: "keyboard").chip(p)
+  }
+  var checkIn: String {
+    if stats.checkedInToday { return "✓ 今日已打卡 · 连续 \(stats.streakDays) 天" }
+    if stats.streakPendingToday { return "连续 \(stats.streakDays) 天 · 今天说一句续上连胜！" }
+    return "待开麦 · 按住 " + s.prefs.keyName + " 打卡今日第一句"
+  }
+  var goal: String {
+    if let next = stats.next {
+      return "距 Lv.\(stats.level + 1) " + next.title + " 还差 " + stats.remaining.formatted() + " 字"
+    }
+    return "已满级 · 超越千万里程碑 " + (stats.totalChars - stats.rank.minimum).formatted() + " 字"
+  }
+  var hero: some View {
     VStack(alignment: .leading, spacing: 13) {
+      HStack {
+        Text("LV.\(stats.level)  " + stats.rank.title).font(
+          .system(size: 21, weight: .black, design: .rounded)
+        ).italic()
+          .foregroundStyle(p.stampInk).padding(.horizontal, 12).padding(.vertical, 6)
+          .inkPanel(p, fill: p.stamp, radius: 4, width: 2, offset: 3).rotationEffect(.degrees(-2))
+        Spacer()
+        Text(checkIn).chip(p, stats.checkedInToday)
+      }.padding(.vertical, 3)
+      HStack(alignment: .firstTextBaseline) {
+        Text("累计 " + stats.totalChars.formatted() + " 字").font(.headline)
+        Spacer()
+        Text(goal).foregroundStyle(p.sub)
+        Text("\(Int(stats.fraction * 100))%").bold().monospacedDigit()
+      }
+      Meter(ratio: stats.fraction, p: p, height: 16)
+      HStack {
+        Text("近 7 日打卡").bold()
+        Spacer()
+        Text(
+          stats.totalChars == 0
+            ? "说出第一句，点亮今天的印章" : "已开麦 \(stats.last7Days.filter(\.checkedIn).count) 天"
+        )
+        .foregroundStyle(p.sub)
+      }.font(.caption)
+      week
+    }.card(p)
+  }
+  var week: some View {
+    let peak = max(1, stats.last7Days.map(\.chars).max() ?? 0)
+    return HStack(spacing: 6) {
+      ForEach(stats.last7Days, id: \.date) { day in
+        let today = day.date == stats.last7Days.last?.date
+        VStack(spacing: 6) {
+          Text(day.chars.formatted()).font(.caption.bold()).monospacedDigit().foregroundStyle(
+            day.checkedIn ? p.ink : p.sub)
+          ZStack(alignment: .bottom) {
+            Rectangle().fill(p.line.opacity(0.45)).frame(height: 1)
+            if day.checkedIn {
+              RoundedRectangle(cornerRadius: 3).fill(today ? p.highlight : p.raised)
+                .overlay { if !today { PrintDots(color: p.line.opacity(0.58), step: 4) } }
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(p.line, lineWidth: 1.8))
+                .frame(width: 33, height: max(5, 44 * Double(day.chars) / Double(peak)))
+            }
+          }.frame(height: 44, alignment: .bottom)
+          HStack(spacing: 4) {
+            if day.checkedIn {
+              Image(systemName: "checkmark").font(.system(size: 10, weight: .black))
+                .foregroundStyle(p.accentInk).frame(width: 18, height: 18).background(
+                  p.accent, in: Circle())
+            } else {
+              Circle().strokeBorder(p.line, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2])).frame(
+                width: 18, height: 18)
+            }
+            Text(
+              today
+                ? "今日"
+                : day.date.formatted(
+                  .dateTime.locale(Locale(identifier: "zh_CN")).weekday(.abbreviated))
+            ).font(.caption.bold())
+          }
+        }.frame(maxWidth: .infinity)
+      }
+    }.lineLimit(1).minimumScaleFactor(0.7)
+  }
+  var trial: some View {
+    VStack(alignment: .leading, spacing: 10) {
       HStack {
         Label("实时试说", systemImage: "waveform").font(.headline)
         Spacer()
-        Button("离线预览") { s.simulate(offline: true) }.foregroundStyle(p.sub).disabled(!s.idle)
-        Button("模拟试说") { s.simulate() }.chip(p).disabled(!s.idle)
+        Text(s.demo ? "动画预览" : s.phase == nil ? "试说计入打卡，不写入光标" : s.isTrial ? "试说中" : "全局听写中").font(
+          .caption
+        ).foregroundStyle(p.sub)
         Button {
           if s.idle { s.begin(inject: false) } else { s.stop() }
         } label: {
-          Label(s.idle ? "麦克风试说" : "结束试说", systemImage: s.idle ? "mic.fill" : "stop.fill")
-        }.chip(p, true).disabled(s.demo || (!s.idle && !s.recording))
-          .padding(.trailing, 10)
+          Label(s.isTrial ? "结束试说" : "麦克风试说", systemImage: s.isTrial ? "stop.fill" : "mic.fill")
+        }.chip(p, true).disabled(!s.idle && !(s.isTrial && s.recording))
       }
       ZStack {
         ThemePaper(p: p, preview: true).clipShape(RoundedRectangle(cornerRadius: 9))
         HStack {
-          SpeedMarks(p: p).frame(width: 62, height: 46)
+          SpeedMarks(p: p).frame(width: 52, height: 40)
           Spacer()
-          SpeedMarks(p: p).frame(width: 62, height: 46).scaleEffect(x: -1)
+          SpeedMarks(p: p).frame(width: 52, height: 40).scaleEffect(x: -1)
         }.padding(.horizontal, 14)
         SpeechBubble(session: s)
-      }.frame(height: 104)
-        .overlay(
-          RoundedRectangle(cornerRadius: 9).strokeBorder(
-            p.line.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
-      Group {
-        HStack {
-          Text("原话").foregroundStyle(p.sub)
-          Text(s.sample.raw).foregroundStyle(p.sub)
-        }
-        HStack {
-          Text("纠偏").foregroundStyle(p.ink)
-          Text(s.sample.result).fontWeight(.semibold)
-        }
-      }.lineLimit(2)
+      }.frame(height: 96).overlay(
+        RoundedRectangle(cornerRadius: 9).strokeBorder(
+          p.line.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
+      if let latest = s.latest {
+        Text("最近一次 · " + latest.result).lineLimit(1).foregroundStyle(p.sub)
+      }
     }.card(p)
-    HStack {
-      Text("输入效率").font(.headline)
-      Spacer()
-      Text(example ? "示例数据" : "近 7 日本地记录").font(.caption).foregroundStyle(p.sub)
-    }
-    HStack(spacing: 12) {
-      metric("今日字数", String(days.last!), String(format: "%.1f × 打字速度", Double(speed) / 40))
-      metric(
-        "近 7 日省时",
-        String(max(0, days.reduce(0, +) / 200 - days.reduce(0, +) / max(1, speed * 5))) + " 分钟",
-        "\(speed) WPM")
-      metric("纠偏命中", example ? "86 次" : "\(stats.corrections) 次", "原话与结果不同")
-    }
-    HStack(spacing: 14) {
-      VStack(alignment: .leading, spacing: 14) {
-        Text("7 日产出").font(.headline)
-        HStack(alignment: .bottom, spacing: 10) {
-          ForEach(0..<7, id: \.self) { i in
-            VStack {
-              RoundedRectangle(cornerRadius: 3).fill(i == 6 ? p.highlight : p.input)
-                .overlay {
-                  if i != 6 {
-                    PrintDots(color: p.line.opacity(0.52), step: 5).clipShape(
-                      RoundedRectangle(cornerRadius: 3))
-                  }
-                }
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(p.line, lineWidth: 1.8))
-                .frame(height: max(3, 68 * Double(days[i]) / Double(max(1, days.max()!))))
-                .help("\(days[i]) 字")
-              Text(
-                i == 6
-                  ? "今天"
-                  : Calendar.current.date(byAdding: .day, value: i - 6, to: Date())!.formatted(
-                    .dateTime.day())
-              ).font(.caption2).lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(p.sub)
-            }
-          }
-        }.frame(height: 92, alignment: .bottom)
-      }.card(p)
-      VStack(alignment: .leading, spacing: 12) {
-        Text("个人化熟悉度").font(.headline)
-        Text("\(example && s.terms.isEmpty ? 68:familiarity)%").font(
-          .system(size: 26, weight: .black, design: .rounded))
-        Meter(ratio: Double(example && s.terms.isEmpty ? 68 : familiarity) / 100, p: p)
-        Text("确认常用词，让专有名词更准确").font(.caption).foregroundStyle(p.sub)
-      }.frame(height: 122).card(p)
-    }
-  }
-  @ViewBuilder var status: some View {
-    Label(
-      s.prefs.service.rawValue + " · " + (s.asrTime[s.prefs.service].map { "\($0) ms" } ?? "未测速"),
-      systemImage: "antenna.radiowaves.left.and.right"
-    ).chip(p)
-    Label(!s.prefs.polishing ? "润色已关闭" : s.prefs.main, systemImage: "sparkles").chip(p)
-    Label("上下文 · 仅内存", systemImage: "memorychip").chip(p)
   }
   func metric(_ name: String, _ value: String, _ detail: String) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 5) {
       Text(name).foregroundStyle(p.sub)
-      Text(value).font(.system(size: 25, weight: .black, design: .rounded))
+      Text(value).font(.system(size: 23, weight: .black, design: .rounded))
       Text(detail).foregroundStyle(p.sub).font(.caption)
-    }.card(p)
+    }.lineLimit(1).minimumScaleFactor(0.68).card(p)
   }
 }
 
 struct Meter: View {
   let ratio: Double, p: Palette
+  var height: CGFloat = 9
   var body: some View {
     GeometryReader { geo in
       RoundedRectangle(cornerRadius: 2).fill(p.input).overlay(alignment: .leading) {
         Rectangle().fill(p.highlight).frame(width: geo.size.width * ratio)
       }.clipShape(RoundedRectangle(cornerRadius: 2))
         .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(p.line, lineWidth: 1.5))
-    }.frame(height: 9)
+    }.frame(height: height)
   }
 }
 

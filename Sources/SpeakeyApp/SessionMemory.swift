@@ -17,12 +17,17 @@ extension Session {
         styles = try await store.styles()
         configureContext()
         try await refreshTerms(store)
-        history = try await store.history(limit: 100)
-        statistics = try await store.statistics()
+        latest = try await store.history(limit: 1).first
+        progression = try await store.progression()
         recordVersion += 1
-        if let last = history.first { sample = last }
         ready = true
       } catch { notice = error.localizedDescription }
+    }
+  }
+  func refreshProgression() async {
+    guard let database else { return }
+    do { progression = try await database.progression() } catch {
+      notice = error.localizedDescription
     }
   }
   var deny: Set<String> {
@@ -81,9 +86,18 @@ extension Session {
       learned = nil
       if !demo { panel?.orderOut(nil) }
     }
-    guard !demo || terms.contains(where: { $0.id == term.id }) else { return }
-    mutate { store in
-      if confirm { try await store.confirm(term.id) } else { try await store.remove(term.id) }
+    if confirm { mutate { try await $0.confirm(term.id) } } else { deleteTerm(term.id) }
+  }
+  func deleteTerm(_ id: UUID) {
+    guard idle, let database else { return }
+    deletingTerm = true
+    Task {
+      defer { deletingTerm = false }
+      do {
+        try await database.remove(id)
+        try await refreshTerms(database)
+        notice = "词条已删除"
+      } catch { notice = error.localizedDescription }
     }
   }
   func listen(_ injector: TextInjector, _ text: String, scene: Scope) {
@@ -133,10 +147,9 @@ extension Session {
         let pass = Pass1([], scope: item.scope).apply(item.pass1)
         let result = try await polish(pass, item.scope, words: item.fixes.map(\.word), force: true)
         try await database.updateResult(item.id, result)
-        history = try await database.history(limit: 100)
-        statistics = try await database.statistics()
+        if latest?.id == item.id { latest?.result = result }
         recordVersion += 1
-        if sample.id == item.id { sample.result = result }
+        await refreshProgression()
       } catch { notice = error.localizedDescription }
     }
   }

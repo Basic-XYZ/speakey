@@ -68,7 +68,8 @@ import Testing
   try await db.save(term)
   let r = Record("快鱼", "快语", .CHAT, seconds: 2)
   try await db.commitRecord(r, hits: [term.id])
-  let before = try await db.statistics()
+  let growth = try await db.progression(now: r.date)
+  let before = try await db.statistics(now: r.date)
   try await archive.save(Data([1, 2]), id: r.id)
   let url = root.appending(path: r.id.uuidString + ".wav")
   let wav = try Data(contentsOf: url)
@@ -84,7 +85,11 @@ import Testing
   #expect(try await archive.clear().count == 1)
   #expect(try await archive.usage().count == 0)
   #expect(FileManager.default.fileExists(atPath: other.path))
-  let after = try await db.statistics()
+  let after = try await db.statistics(now: r.date)
+  let retained = try await db.progression(now: r.date)
+  #expect(
+    retained.totalChars == growth.totalChars && retained.streakDays == 1 && retained.todayChars == 2
+  )
   #expect(
     after.daily == before.daily && after.wpm == before.wpm
       && after.corrections == before.corrections)
