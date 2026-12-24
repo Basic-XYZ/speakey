@@ -18,7 +18,7 @@ public enum SpeechError: LocalizedError {
     switch self {
     case .invalid: "引擎响应异常，请检查模型和配置"
     case .credentials: "请先在引擎页配置凭据"
-    case .offline: "已离线 · 本地模型尚未安装"
+    case .offline: "端侧识别不可用，请检查语音识别权限和本机中文语音资源"
     case .silence: "没有识别到语音"
     case .denied: "请允许麦克风访问"
     }
@@ -42,7 +42,7 @@ extension StreamingProvider {
     return try await withThrowingTaskGroup(of: String?.self) { group in
       group.addTask {
         try await Task.sleep(for: .seconds(10))
-        socket.cancel()
+        // Cancel in defer only after the timeout wins, so a socket cancellation cannot mask it.
         throw URLError(.timedOut)
       }
       group.addTask {
