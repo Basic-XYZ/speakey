@@ -57,14 +57,14 @@ struct MainConsoleView: View {
               switch s.page {
               case 0: Home(s: s)
               case 1: History(s: s)
-              case 2: Lexicon(s: s, wide: geo.size.width >= 710)
+              case 2: Lexicon(s: s, wide: geo.size.width >= 560)
               default: Engines(s: s)
               }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 20)
           }.scrollIndicators(.hidden)
         }
       }.padding(.horizontal, 26).padding(.top, 34)
-    }.frame(minWidth: 865, minHeight: 650).background(p.base).foregroundStyle(p.ink).buttonStyle(
+    }.frame(minWidth: 760, minHeight: 650).background(p.base).foregroundStyle(p.ink).buttonStyle(
       .plain
     ).tint(p.accent).preferredColorScheme(s.prefs.light ? .light : .dark)
   }

@@ -26,6 +26,7 @@ struct Home: View {
           Label(s.idle ? "麦克风试说" : "结束试说", systemImage: s.idle ? "mic.fill" : "stop.fill").chip(
             p, true)
         }.disabled(s.demo || (!s.idle && s.phase != .listening && s.phase != .wake))
+          .padding(.trailing, 10)
       }
       HStack(spacing: 22) {
         Text(s.scope.rawValue).font(.system(.caption, design: .monospaced).bold()).foregroundStyle(

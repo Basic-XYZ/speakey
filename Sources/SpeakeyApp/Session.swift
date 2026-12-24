@@ -241,7 +241,11 @@ enum Examples {
     "GitHub",
   ].enumerated().compactMap { i, name in
     Term(
-      name, Scope.allCases[i % 4], hits: max(1, 86 - i * 6),
+      name,
+      name == "飞书"
+        ? .CHAT
+        : name.contains("Notion") ? .DOCS : ["Speakey", "快语"].contains(name) ? .ALL : .CODE,
+      hits: max(1, 86 - i * 6),
       created: Date().addingTimeInterval(Double(i - 20) * 3600), pending: i > 13)
   }
 }

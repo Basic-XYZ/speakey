@@ -97,7 +97,8 @@ struct Island: View {
             .frame(width: 120)
           Text(mode.rawValue).font(.caption).foregroundStyle(p.sub)
         }.padding(.horizontal, 18).padding(.vertical, 8).background(p.side, in: Capsule()).overlay(
-          Capsule().stroke(p.line))
+          Capsule().strokeBorder(p.line)
+        ).compositingGroup().shadow(color: .black.opacity(0.24), radius: 6, y: 3)
         if mode == .polishing || mode == .offline {
           Text(mode == .offline ? "网络已断开 · 本地模型未安装" : "正在按语境整理表达").font(.caption).padding(7)
             .background(p.card, in: Capsule())
@@ -117,20 +118,25 @@ struct Island: View {
       }
     }
     .onChange(of: session.learned?.id) { if session.learned != nil { visible = true } }
-    .frame(width: 340, height: 124)
+    .frame(width: 340, height: 144)
   }
 }
 final class FloatingHUDPanel: NSPanel {
   init(_ session: Session) {
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 340, height: 124),
+      contentRect: NSRect(x: 0, y: 0, width: 340, height: 144),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     isOpaque = false
+    hasShadow = false
     backgroundColor = .clear
     level = .floating
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     hidesOnDeactivate = false
-    contentView = NSHostingView(rootView: Island(session: session))
+    let host = NSHostingView(rootView: Island(session: session).background(Color.clear))
+    host.wantsLayer = true
+    host.layer?.backgroundColor = NSColor.clear.cgColor
+    host.layer?.masksToBounds = false
+    contentView = host
   }
   override var canBecomeKey: Bool { false }
   func displayIsland() {
