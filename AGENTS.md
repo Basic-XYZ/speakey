@@ -4,6 +4,12 @@
 
 - SpeakeyCore 负责可测试契约、系统适配、音频与供应商协议，不依赖 SwiftUI。SpeakeyApp 在 MainActor 持有会话、面板与四页视图。音频线程不得写界面状态，声能只经 AudioLevelBus 传递。
 - 凭据仅走 KeychainStore。禁止记录密钥、录音、用户原话，禁止提交模型权重、个人配置、构建产物。非回环服务只允许加密连接，未经选择不得转发给备选模型。
-- 视觉统一黑白墨水漫画风（Ink Manga），默认暗墨，白纸模式保持冷白。禁止暖色、彩色点缀与系统蓝色焦点环。主控台使用微网点、粗墨框、硬切偏移阴影、反转选中态与零位移提示。左下热键卡上方切换外观，右上留白，词库保持紧凑响应式双栏。
-- 首页预览与非激活微岛共用 ComicBubbleShape 和 SpeechBubble。品牌只使用获批 SK 漫画母版 Resources/icon-sk-source.png，运行 ./scripts/generate-icon.swift 生成 ICNS 与菜单栏模板，核验外角透明、内部白字不透明。
-- 变更先加契约测试。执行 ./scripts/run-tests.sh、./scripts/build-app.sh，原生视觉验收只允许禁止激活的后台进程离屏渲染，禁止唤起应用、展示窗口、弹出微岛或抢焦点。DMG 静默挂载并及时卸载。分开记录模拟、实机权限、云端实测。提交前 git diff --cached --check，只做本地原子提交。
+- 视觉只用 ThemeID 定义的六套手绘主题。黑白墨水漫画默认暗墨，支持白纸，保持冷中性。现代 Risograph 使用红蓝套印，暖纸墨线用排线和芥末黄，彩铅涂鸦用横格与彩铅，聚光水粉用哑光笔触，软偶潮玩用圆润接触影。不得将彩色规则混入黑白版。
+- 左下主题画廊联动主控台、168 × 30 pt 气泡、侧栏与运行时 Dock 图标。保留右上留白、紧凑双栏词库、零系统蓝焦点环和零位移提示。模板和静态 ICNS 保持黑白，主题 PNG 使用获批 SK 源图，通过 ./scripts/generate-icon.swift 生成并核验透明度。
+- 修改先加契约测试。运行 ./scripts/run-tests.sh、./scripts/build-app.sh 和 ./scripts/package-dmg.sh。分开记录模拟、实机权限、云端实测。提交前 git diff --cached --check，仅本地原子提交。
+
+## 永久静默验收门禁
+
+- 开发、测试和验收均禁止 open、open -n、直接启动或重启可见应用、展示桌面微岛、唤起 Finder 或抢焦点。现有进程保持原状。
+- 所有原生截图只允许独立后台进程先设置 NSApplication.shared.setActivationPolicy(.prohibited)，确认策略生效后用不可见 NSHostingView 或 ImageRenderer 离屏绘制。验收入口禁止调用 orderFront、makeKeyAndOrderFront、activate 或弹出系统面板。
+- DMG 先校验，再以 -nobrowse -noverify -readonly 静默挂载。成功或失败均立即静默卸载。

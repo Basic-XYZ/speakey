@@ -11,7 +11,7 @@ Apple Silicon，macOS 15 起，Swift 6。使用系统同步原语、CoreAudio、
 3. ASRRouter 选择一个主引擎。WebSocket 建立和初始化限时 10 秒，收发并行，每 3200 字节一帧，尾块独立发送，结束后等最终结果最多 12 秒。界面消费最终稿。测速以 200 ms 静音测整次请求，空文本也算连通，不代表首字时间或识别质量。断网启用接管时由独立录音读取方交付本地回放，跳过联网润色。
 4. 已确认的全局和对应场景映射先在本地替换。按记录统计词条命中，候选不生效。润色默认关闭。开启时无口癖、自我修正、列表线索、拼音歧义且字符数不超过阈值的句子跳过润色，手动重润色强制请求。LLMCorrectionClient 经短超时请求主模型，失败才请求显式备选一次，取消不转发。双失败保留本机纠偏结果并提示。历史、词条和画像存于本机 SQLite。空状态展示示例，模拟学习不入库。统计基于本地最近 7 日全部记录，按 5 字符折算 1 个标准词，节省时间按打字 40 WPM 估算，熟悉度按每个已确认词条 2% 封顶。
 5. TextInjector 复核目标焦点，拒绝已识别的安全文本框。优先设置 AXSelectedText；不支持时复制所有可读剪贴板项目和类型，模拟 Command-V，350 ms 后仅在 changeCount 未变时还原。无法取得完整快照时拒绝覆盖。焦点变化时保留历史供复制。目标应用实际接收、异步粘贴和延迟数据提供者仍需逐应用验收。
-6. 非激活 FloatingHUDPanel 不主动抢焦点。TimelineView 按最高 120 Hz 请求 Canvas 重绘，实际取决于系统显示调度。气泡依次呈现速度线与弹出、16 路声能柱和峰值、半调网点扫描、手绘对勾与收起，离线分支用单色 LOCAL 和引擎名称区分。模拟学习提示停留 2.5 秒。主控台、进度条和面板共享 SpeakeyTheme。默认暗墨搭配冷银白，白纸模式搭配冷黑墨线。外观切换位于左下热键卡上方，右上留白。词库内容宽度达到 560 pt 后呈双栏。
+6. 非激活 FloatingHUDPanel 不主动抢焦点。TimelineView 按最高 120 Hz 请求 Canvas 重绘，实际取决于系统显示调度。气泡依次呈现速度线与弹出、16 路声能柱和峰值、半调网点扫描、手绘对勾与收起，离线分支用 LOCAL 和引擎名称区分。模拟学习提示停留 2.5 秒。主控台、进度条和面板共享 SpeakeyTheme。默认黑白漫画暗墨，另有五套纸面主题。外观切换位于左下热键卡上方，右上留白。词库内容宽度达到 560 pt 后呈双栏。
 
 ## 服务与隐私
 
@@ -62,9 +62,21 @@ AppLaunchGuard 在创建 Session 前获取用户级文件锁并核对包标识�
 
 scripts/build-app.sh 组装 arm64 原生应用和三项权限说明，使用 ad-hoc 签名。scripts/package-dmg.sh 构建后暂存应用与 /Applications 链接，使用 hdiutil 制作压缩只读 DMG，验证校验和、挂载签名、架构、链接和二进制一致性，成功卸载后交付镜像。未进行 Developer ID 签名或公证。
 
-## 黑白墨水漫画风 · Ink Manga
+## 六套手绘主题
 
-- SpeakeyTheme 定义暗墨底纸 #0A0C10、卡片和侧栏 #12151D、反转色 #F8FAFC；白纸底色 #F6F8FB，卡片和侧栏 #FFFFFF，墨线与反转色 #0F172A。Ink.swift 将令牌映射为 Palette。PrintDots 绘制底纸网点，inkPanel 以偏移实心形状叠加 2 pt 描边，避免模糊阴影。标题微倾印戳和侧栏星标标明当前页。
-- 主窗口与微岛关闭系统焦点光环，输入框以 FocusState 控制 1.8 / 2.4 pt 描边与 2.5 pt 聚焦阴影。Session 的 ToastState 保持同文案重置、2.6 秒自动消失和手动关闭。漫画提示放在右侧顶部 overlay 中，不参与页面排版。
-- ComicBubbleShape 使用同一闭合路径绘制气泡和左下尖尾，桌面 NSPanel 关闭系统阴影，预留 220 × 80 pt 透明画布。桌面气泡主体 168 × 30 pt、尾巴 6 pt，声浪区 64 × 16 pt，墨框 1.9 pt、偏移 2.75 pt。首页试说区与微岛共用 SpeechBubble 和同一坐标系，首页放大为 304 × 62 pt 主体以便阅读。仅声浪 Canvas 的 TimelineView 读取 AudioLevelBus，根视图不接收实时音量更新。上屏后学习提示沿用确认和撤销入口。
-- SK 图标源是 Resources/icon-sk-source.png。运行 ./scripts/generate-icon.swift 从画布边缘做连通域抠底，反解黑色边缘的白底混合，保留封闭区域的白字、速度线和半调网点。主体按约 82.4% 画幅输出 Retina 图标集，iconutil 打包 AppIcon.icns。菜单栏用同源 36 px 单色透明模板，侧栏直接读 ICNS。打包只拷贝 ICNS 和模板，挂载时核对资源。详见 [MANGA-ACCEPTANCE.md](MANGA-ACCEPTANCE.md)。
+Preferences.themeID 是唯一选择状态。ThemeID.palette(light:) 提供同一组背景、文字、反转色、印戳、波峰与进度条令牌。偏好整体编码到 UserDefaults 的 preferences。旧记录缺少主题或主题无效时只回退 inkManga，保留原有语音服务和其他配置。仅黑白漫画使用原 light 值，切到其他主题时按浅色控件渲染，切回时恢复暗墨或白纸。
+
+| ID | 外观 | 绘制方式 |
+|---|---|---|
+| inkManga | 黑白墨水漫画 | 暗墨或白纸、微网点、2 pt 墨框、硬切阴影 |
+| risograph | 现代 Risograph | 象牙纸纤维、普鲁士蓝轮廓、珊瑚红错位套印及波峰 |
+| warmInk | 暖纸墨线 | 暖白纸、黑色斜线影、芥末黄印戳与进度、浅珊瑚峰值 |
+| coloredPencil | 彩铅涂鸦 | 横格、石墨复线、天蓝声浪、珊瑚速度线与薄荷波峰 |
+| gouache | 聚光水粉 | 奶油纸、粉蓝聚光、哑光干刷边缘和暖橙高亮 |
+| softVinyl | 软偶潮玩 | 蜜桃棚拍底、18 pt 卡片圆角、软接触影和短速度线 |
+
+ThemeSwitcher 在左下提供原生 Popover，ThemeGallery 用两列三行展示图标、名称、色点和选中标记。MainConsoleView 首次出现及主题变化时使用 ThemeImages.icon 同步 NSApplication.shared.applicationIconImage，品牌与画廊共用同一份 NSImage 缓存。Finder 静态应用图标与菜单栏模板保持黑白。运行时改变图标不修改应用签名。
+
+Ink.swift 和 ThemeMaterials.swift 提供主控台与气泡共用的纸张、描边和阴影，静态肌理不依赖实时音量。SpeechBubble 在首页与微岛复用，桌面主体 168 × 30 pt、尾巴 6 pt、声浪 64 × 16 pt，容器 220 × 80 pt。仅 Canvas 的 TimelineView 读取 AudioLevelBus。输入框用 FocusState，主控台提示保留 2.6 秒 overlay 并禁止系统蓝色焦点光环。
+
+母版位于 Resources/icon-sk-source.png 和 Resources/themes/。运行 ./scripts/generate-icon.swift 从外缘连通域移除白底并处理轮廓白色混合，保留内部不透明笔画。构建只复制 AppIcon.icns、MenuTemplate.png 与 ThemeIcons 下六张 512 px PNG。DMG 挂载后核验应用二进制及所有图标资源。详见 [THEMES-ACCEPTANCE.md](THEMES-ACCEPTANCE.md)。
