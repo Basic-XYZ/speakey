@@ -83,6 +83,8 @@ extension StreamingProvider {
       }
     }
   }
+}
+extension ASRProvider {
   public func probe() async throws -> Int {
     let time = Date()
     let input = AudioStream { sink in

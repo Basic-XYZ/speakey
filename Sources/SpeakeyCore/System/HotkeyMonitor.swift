@@ -31,6 +31,7 @@ public struct HoldGate {
     tokens.forEach { NSEvent.removeMonitor($0) }
     tokens = []
     timer?.cancel()
+    timer = nil
     if gate.release() { action(false) }
     let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .keyUp]
     let handle: @MainActor (NSEvent) -> Void = { [weak self] event in

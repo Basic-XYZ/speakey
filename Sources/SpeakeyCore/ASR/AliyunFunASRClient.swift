@@ -1,16 +1,15 @@
 import Foundation
 
 public struct AliyunFunASRClient: StreamingProvider {
-  let key: String, workspace: String, vocabulary: String, hotwords: [String], qwen: Bool
+  let key: String, workspace: String, vocabulary: String, qwen: Bool
   let id = UUID().uuidString.replacingOccurrences(of: "-", with: "")
   public init(
-    key: String, workspace: String = "", vocabulary: String = "", hotwords: [String] = [],
+    key: String, workspace: String = "", vocabulary: String = "",
     qwen: Bool = false
   ) {
     self.key = key
     self.workspace = workspace
     self.vocabulary = vocabulary
-    self.hotwords = hotwords
     self.qwen = qwen
   }
   func request() throws -> URLRequest {
@@ -37,16 +36,12 @@ public struct AliyunFunASRClient: StreamingProvider {
   }
   func startMessage() throws -> String {
     if qwen {
-      var transcription: JSON = ["language": "zh"]
-      if !hotwords.isEmpty {
-        transcription["corpus"] = ["text": hotwords.prefix(50).joined(separator: "，")]
-      }
       return try command(
         "session.update",
         [
           "session": [
-            "modalities": ["text"], "input_audio_format": "pcm", "sample_rate": 16000,
-            "input_audio_transcription": transcription, "turn_detection": NSNull(),
+            "input_audio_format": "pcm", "sample_rate": 16000,
+            "input_audio_transcription": ["language": "zh"], "turn_detection": NSNull(),
           ]
         ])
     }
