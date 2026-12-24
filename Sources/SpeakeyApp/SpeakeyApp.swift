@@ -20,7 +20,7 @@ import SwiftUI
       ) { _ in if session.idle { session.install() } }
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-      ) { _ in session.ducker.restore() }
+      ) { _ in session.restorePlayback(wait: true) }
     }.defaultSize(width: 1100, height: 790).windowStyle(.hiddenTitleBar)
     MenuBarExtra {
       Button("打开快语 Speakey") {
@@ -29,7 +29,7 @@ import SwiftUI
       }
       Button("模拟试说") { session.simulate() }.disabled(!session.idle)
       Button("退出 Speakey") {
-        session.ducker.restore()
+        session.restorePlayback(wait: true)
         NSApp.terminate(nil)
       }.keyboardShortcut("q")
     } label: {

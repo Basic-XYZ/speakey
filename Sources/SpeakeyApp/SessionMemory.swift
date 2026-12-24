@@ -34,8 +34,11 @@ extension Session {
     listener?.cancel()
     harvester.configure(
       ContextOptions(
-        chat: styles.first { $0.scope == .CHAT }?.deepContextEnabled ?? false,
-        code: styles.first { $0.scope == .CODE }?.deepContextEnabled ?? false,
+        input: prefs.inputContext ?? true, docs: prefs.screenContext ?? false,
+        chat: prefs.screenContext ?? styles.first { $0.scope == .CHAT }?.deepContextEnabled
+          ?? false,
+        code: prefs.screenContext ?? styles.first { $0.scope == .CODE }?.deepContextEnabled
+          ?? false,
         clipboard: prefs.clipboard ?? false, deny: deny))
   }
   func refreshTerms(_ db: MemoryStore) async throws {
@@ -108,7 +111,7 @@ extension Session {
     _ pass: Pass1Result, _ scene: Scope, reference: ContextSnapshot? = nil, words: [String] = [],
     force: Bool = false
   ) async throws -> String {
-    guard let primary = prefs.models.first(where: { $0.id == prefs.main }) else {
+    guard prefs.polishing, let primary = prefs.models.first(where: { $0.id == prefs.main }) else {
       if force { throw SpeechError.credentials }
       return pass.text
     }
@@ -117,7 +120,7 @@ extension Session {
     let request = CorrectionRequest(pass: pass, snapshot: reference, style: style, words: words)
     var result = try await LLMCorrectionClient().correct(
       request.encoded(), primary: primary, fallback: prefs.models.first { $0.id == prefs.backup },
-      style: CorrectionRequest.instruction, threshold: 0)
+      style: CorrectionRequest.systemPrompt(prefs.customPolishPrompt), threshold: 0)
     if style?.omitTrailingPeriod == true && result.last == "。" { result.removeLast() }
     return FaithfulnessGuard.checked(
       result, against: pass.text, preserveCode: style?.preserveCodeTokens ?? false,

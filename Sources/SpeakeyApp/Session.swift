@@ -49,11 +49,18 @@ enum Phase: String, CaseIterable {
   var indexes = [Scope: SceneIndex]()
   var styles = StyleProfile.defaults
   let harvester = ContextHarvester()
-  let models = OfflineModelManager()
+  let models = Dictionary(
+    uniqueKeysWithValues: OfflineModelID.allCases.map { ($0, OfflineModelManager(id: $0)) })
+  let archive = AudioArchiveStore()
+  let playback = PlaybackQueue()
+  var usage = ArchiveUsage()
+  var configured = Set<String>()
+  var credentialRevision = 0
+  var ollamaModels = Set<String>()
   let sound = TactileSoundPlayer()
-  var modelState = ModelState.absent
-  var model: ModelMeta?
-  var managing = false
+  var modelStates = [OfflineModelID: ModelState]()
+  var installed = [OfflineModelID: ModelMeta]()
+  var managing = Set<OfflineModelID>()
   var localMode: LocalMode?
   var localMessage = ""
   var recording = false
@@ -74,7 +81,7 @@ enum Phase: String, CaseIterable {
       }
     }
     load()
-    manage(.restore)
+    for id in OfflineModelID.allCases { manage(.restore, id) }
   }
   var palette: Palette { Palette(prefs) }
   var preview: Bool { demo || phase == nil }
@@ -164,13 +171,17 @@ enum Phase: String, CaseIterable {
       close()
     }
   }
+  func restorePlayback(wait: Bool = false) {
+    playback.end(wait: wait)
+    ducker.restore()
+  }
   func stop() {
     held = false
     cutoff?.cancel()
     if recording {
       recording = false
       capture.stop()
-      ducker.restore()
+      restorePlayback()
       if localMode == nil { show(.polishing) }
     }
   }
@@ -195,21 +206,21 @@ enum Phase: String, CaseIterable {
     Task {
       defer {
         capture.stop()
-        ducker.restore()
+        restorePlayback()
         cutoff?.cancel()
         close()
       }
       do {
         let automatic = prefs.automatic
         let local = offlineProvider
-        let engine: any ASRProvider
+        let engine: ASRRouter
         do {
           let primary = try provider(prefs.service, words: words)
           engine = ASRRouter(primary, automatic: automatic, local: local) {
             await self.setLocal(local.preferred)
           }
         } catch SpeechError.credentials where automatic {
-          engine = local
+          engine = ASRRouter(local, automatic: false)
         }
         guard
           AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
@@ -221,14 +232,19 @@ enum Phase: String, CaseIterable {
         start = Date()
         let stream = try capture.start()
         recording = true
-        if prefs.duck { ducker.lower() }
+        let retain = prefs.keepRecordings != false
+        if prefs.pauseMusic != false {
+          playback.begin { [ducker] in ducker.lower() }
+        } else if prefs.duck {
+          ducker.lower()
+        }
         cutoff = Task {
           try? await Task.sleep(for: .milliseconds(320))
           if !Task.isCancelled && phase == .wake { show(.listening) }
           try? await Task.sleep(for: .milliseconds(89680))
           if !Task.isCancelled { stop() }
         }
-        let raw = try await engine.transcribe(stream)
+        let (raw, pcm) = try await engine.recognize(stream, retainPCM: retain)
         stop()
         let seconds = -start.timeIntervalSinceNow
         let pass = index.pass.apply(raw)
@@ -245,6 +261,15 @@ enum Phase: String, CaseIterable {
         sample.fixes = pass.fixes
         sample.latencyMS = Int(-start.timeIntervalSinceNow * 1000)
         try await database.commitRecord(sample, hits: pass.hits)
+        if let pcm, prefs.keepRecordings != false {
+          let recordID = sample.id
+          Task {
+            do {
+              try await archive.save(pcm, id: recordID)
+              usage = try await archive.usage()
+            } catch { notice = "文字已保存，录音缓存写入或统计失败" }
+          }
+        }
         history.insert(sample, at: 0)
         recordVersion += 1
         statistics = try await database.statistics()
@@ -263,7 +288,7 @@ enum Phase: String, CaseIterable {
         try? await Task.sleep(for: .milliseconds(750))
       } catch {
         capture.stop()
-        ducker.restore()
+        restorePlayback()
         cutoff?.cancel()
         notice = error.localizedDescription
         if prefs.sounds != false && phase != .offline && localMode == nil {

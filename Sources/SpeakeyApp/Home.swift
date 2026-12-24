@@ -103,7 +103,7 @@ struct Home: View {
       s.prefs.service.rawValue + " · " + (s.asrTime[s.prefs.service].map { "\($0) ms" } ?? "未测速"),
       systemImage: "antenna.radiowaves.left.and.right"
     ).chip(p)
-    Label(s.prefs.main.isEmpty ? "润色已关闭" : s.prefs.main, systemImage: "sparkles").chip(p)
+    Label(!s.prefs.polishing ? "润色已关闭" : s.prefs.main, systemImage: "sparkles").chip(p)
     Label("上下文 · 仅内存", systemImage: "memorychip").chip(p)
   }
   func metric(_ name: String, _ value: String, _ detail: String) -> some View {
