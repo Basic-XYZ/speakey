@@ -21,12 +21,48 @@ public struct HoldGate {
     return active
   }
 }
+
+/// Clean solo-tap state machine for tap-to-toggle dictation:
+/// tapping the trigger key alone toggles recording, while combining it with any other key
+/// (e.g. Option+C / Option+Tab) marks the press dirty and never misfires.
+public struct TapToggleGate: Sendable {
+  public init() {}
+  private var pressedAt: TimeInterval?
+  private var dirty = false
+  public var isPressed: Bool { pressedAt != nil }
+  public mutating func press(_ now: TimeInterval) {
+    if pressedAt == nil {
+      pressedAt = now
+      dirty = false
+    }
+  }
+  public mutating func markDirty() {
+    if pressedAt != nil { dirty = true }
+  }
+  public mutating func release(_ now: TimeInterval, maxDuration: TimeInterval = 1.5) -> Bool {
+    defer {
+      pressedAt = nil
+      dirty = false
+    }
+    guard let start = pressedAt, !dirty else { return false }
+    return now - start >= 0 && now - start <= maxDuration
+  }
+  public mutating func reset() {
+    pressedAt = nil
+    dirty = false
+  }
+}
+
+public enum HotkeyAction: Equatable, Sendable {
+  case start, stop, toggle, cancel
+}
+
 public enum HotkeyStatus: String, Sendable {
   case accessibility = "需授权辅助功能"
   case input = "需授权输入监控"
   case secure = "安全输入中 · 暂停"
   case unavailable = "全局监听未连接"
-  case listening = "监听中 · 按住测试"
+  case listening = "监听中 · 待命"
   case verified = "已收到全局热键"
 
   public var connected: Bool { self == .listening || self == .verified }
@@ -123,9 +159,11 @@ struct HotkeyBinding: Equatable {
   private var backup: Any?
   private var local: Any?
   private var binding: HotkeyBinding?
-  private var action: (@MainActor (Bool) -> Void)?
+  private var mode = TriggerMode.toggle
+  private var action: (@MainActor (HotkeyAction) -> Void)?
   private var feedback: (@MainActor (HotkeyStatus) -> Void)?
   private var gate = HoldGate()
+  private var tapGate = TapToggleGate()
   private var delivery = HotkeyDelivery()
   private var localHold = false
   private var timer: Task<Void, Never>?
@@ -140,10 +178,12 @@ struct HotkeyBinding: Equatable {
 
   public func install(
     key: UInt16, flags: NSEvent.ModifierFlags = [],
+    mode: TriggerMode = .toggle,
     feedback: @escaping @MainActor (HotkeyStatus) -> Void = { _ in },
-    action: @escaping @MainActor (Bool) -> Void
+    action: @escaping @MainActor (HotkeyAction) -> Void
   ) -> Bool {
     stop()
+    self.mode = mode
     self.action = action
     self.feedback = feedback
     binding = HotkeyBinding(key: key, flags: flags)
@@ -242,7 +282,26 @@ struct HotkeyBinding: Equatable {
 
   private func consume(_ type: CGEventType, _ event: CGEvent, global: Bool) {
     guard let binding,
-      let code = UInt16(exactly: event.getIntegerValueField(.keyboardEventKeycode)),
+      let code = UInt16(exactly: event.getIntegerValueField(.keyboardEventKeycode))
+    else { return }
+    // Bare Esc cancels an active dictation session in either mode.
+    if type == .keyDown && code == 53
+      && event.getIntegerValueField(.keyboardEventAutorepeat) == 0
+    {
+      let mods = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)).intersection([
+        .command, .option, .control, .shift,
+      ])
+      if mods.isEmpty && delivery.accept(timestamp: event.timestamp, down: false) {
+        tapGate.reset()
+        action?(.cancel)
+      }
+      return
+    }
+    if mode == .toggle {
+      consumeToggle(type, code: code, event: event, binding: binding, global: global)
+      return
+    }
+    guard
       let down = binding.edge(
         type, code, event.flags,
         fnState: code == 63 && CGEventSource.keyState(.combinedSessionState, key: 63),
@@ -270,18 +329,63 @@ struct HotkeyBinding: Equatable {
         return
       }
       self.log.info("hold")
-      self.action?(true)
+      self.action?(.start)
+    }
+  }
+
+  private func consumeToggle(
+    _ type: CGEventType, code: UInt16, event: CGEvent, binding: HotkeyBinding, global: Bool
+  ) {
+    // Combo shortcut (e.g. Option+V): trigger directly on keyDown.
+    if !binding.flags.isEmpty {
+      guard let down = binding.edge(type, code, event.flags) else { return }
+      guard delivery.accept(timestamp: event.timestamp, down: down) else { return }
+      guard down, !Self.secureInput,
+        event.getIntegerValueField(.keyboardEventAutorepeat) == 0
+      else { return }
+      if global && status == .listening {
+        status = .verified
+        feedback?(status)
+      }
+      log.info("toggle combo key=\(code) global=\(global)")
+      action?(.toggle)
+      return
+    }
+    // Single modifier key (e.g. Right Option): any other key pressed while held marks it a combo.
+    if type == .keyDown || (type == .flagsChanged && code != binding.key) {
+      tapGate.markDirty()
+      return
+    }
+    guard type == .flagsChanged && code == binding.key,
+      let down = binding.edge(
+        type, code, event.flags,
+        fnState: code == 63 && CGEventSource.keyState(.combinedSessionState, key: 63),
+        active: tapGate.isPressed)
+    else { return }
+    if global && down && !Self.secureInput && status == .listening {
+      status = .verified
+      feedback?(status)
+    }
+    guard delivery.accept(timestamp: event.timestamp, down: down) else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    if down {
+      guard !Self.secureInput else { return }
+      tapGate.press(now)
+    } else if tapGate.release(now) {
+      log.info("toggle tap key=\(code) global=\(global)")
+      action?(.toggle)
     }
   }
 
   private func release() {
+    tapGate.reset()
     guard timer != nil else { return }
     timer?.cancel()
     timer = nil
     localHold = false
     if gate.release() {
       log.info("release")
-      action?(false)
+      action?(.stop)
     } else {
       log.info("short press")
     }

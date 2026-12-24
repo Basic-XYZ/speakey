@@ -88,6 +88,7 @@ enum Phase: String, CaseIterable {
   private var held = false
   private var busy = false
   private var cutoff: Task<Void, Never>?
+  private var dictationTask: Task<Void, Never>?
   init() {
     prefs = Preferences()
     if let data = UserDefaults.standard.data(forKey: "preferences") {
@@ -112,10 +113,24 @@ enum Phase: String, CaseIterable {
   func install() {
     _ = monitor.install(
       key: prefs.key, flags: .init(rawValue: prefs.flags),
+      mode: prefs.effectiveTriggerMode,
       feedback: { [weak self] in self?.hotkeyStatus = $0 }
-    ) { [weak self] down in
+    ) { [weak self] event in
       guard let self else { return }
-      if down { begin(inject: true) } else if held { stop() }
+      switch event {
+      case .start:
+        begin(inject: true)
+      case .stop:
+        if held { stop() }
+      case .toggle:
+        if recording {
+          stop()
+        } else if idle {
+          begin(inject: true)
+        }
+      case .cancel:
+        if busy { cancelDictation() }
+      }
     }
     hotkeyStatus = monitor.status
     guard permissionWatch == nil else { return }
@@ -238,6 +253,18 @@ enum Phase: String, CaseIterable {
       if localMode == nil { show(.polishing) }
     }
   }
+  func cancelDictation() {
+    log.info("cancelled")
+    held = false
+    recording = false
+    cutoff?.cancel()
+    dictationTask?.cancel()
+    dictationTask = nil
+    capture.stop()
+    restorePlayback()
+    close()
+    notice = "已取消本次听写"
+  }
   func begin(inject: Bool) {
     log.info("begin inject=\(inject)")
     guard idle else {
@@ -288,9 +315,11 @@ enum Phase: String, CaseIterable {
     held = inject
     isTrial = injector == nil
     let appName = isTrial ? "Speakey" : app?.localizedName ?? ""
+    let isToggle = prefs.effectiveTriggerMode == .toggle
     notice = ""
-    Task {
+    dictationTask = Task {
       defer {
+        dictationTask = nil
         capture.stop()
         restorePlayback()
         cutoff?.cancel()
@@ -300,7 +329,7 @@ enum Phase: String, CaseIterable {
         let permission = AVCaptureDevice.authorizationStatus(for: .audio)
         log.info("mic status=\(permission.rawValue)")
         if permission == .notDetermined {
-          notice = "首次听写需要麦克风权限，允许后请再按住热键"
+          notice = isToggle ? "首次听写需要麦克风权限，允许后再按一下热键" : "首次听写需要麦克风权限，允许后再按住热键"
           if inject { showConsole() }
           guard await AVCaptureDevice.requestAccess(for: .audio) else { throw SpeechError.denied }
 
@@ -312,7 +341,7 @@ enum Phase: String, CaseIterable {
         {
         case .start: break
         case .retry:
-          notice = "已获麦克风权限，请回到输入框再按住热键"
+          notice = isToggle ? "已获麦克风权限，请回到输入框再按一下热键" : "已获麦克风权限，请回到输入框再按住热键"
           return
         case .released:
           refused("热键已松开，请按住直到出现气泡")
@@ -388,18 +417,25 @@ enum Phase: String, CaseIterable {
         } else if copyTrial {
           let board = NSPasteboard.general
           board.clearContents()
+          let hint = isToggle ? "按一下热键开始，再按一下即可直接上屏" : "按住热键即可直接上屏"
           notice =
             board.setString(result, forType: .string)
-            ? "试说结果已复制，切到任意输入框按住热键即可直接上屏"
+            ? "试说结果已复制，切到任意输入框" + hint
             : "复制失败，试说结果已保存在语音记录"
         }
         show(.injected)
         try? await Task.sleep(for: .milliseconds(750))
+      } catch is CancellationError {
+        capture.stop()
+        restorePlayback()
+        cutoff?.cancel()
       } catch {
         capture.stop()
         restorePlayback()
         cutoff?.cancel()
-        log.error("failed code=\((error as NSError).code)")
+        log.error(
+          "failed type=\(String(describing: type(of: error)), privacy: .public) code=\((error as NSError).code) msg=\(error.localizedDescription, privacy: .public)"
+        )
         notice = error.localizedDescription
         if prefs.sounds != false && phase != .offline && localMode == nil {
           sound.play(.offlineOrError)

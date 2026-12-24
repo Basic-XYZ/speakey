@@ -212,8 +212,9 @@ struct History: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       if names.isEmpty {
+        let action = s.prefs.effectiveTriggerMode == .toggle ? "按一下 " : "按住 "
         EmptyGuide(
-          title: "还没有语音记录", detail: "按住 " + s.prefs.keyName + " 说出第一句，或在首屏点击麦克风试说。", p: s.palette)
+          title: "还没有语音记录", detail: action + s.prefs.keyName + " 说出第一句，或在首屏点击麦克风试说。", p: s.palette)
       } else {
         HStack {
           Image(systemName: "magnifyingglass")

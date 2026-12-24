@@ -18,6 +18,10 @@ public enum SpeechService: String, Codable, CaseIterable, Sendable {
   case fun = "Fun-ASR"
   case qwen = "Qwen-ASR"
 }
+public enum TriggerMode: String, Codable, CaseIterable, Sendable {
+  case toggle = "点按开关"
+  case hold = "按住说话"
+}
 public enum ProviderStatus: String, Sendable {
   case active = "使用中"
   case configured = "已配置"
@@ -36,6 +40,8 @@ public struct Preferences: Codable, Sendable {
   public var inputContext: Bool?
   public var screenContext: Bool?
   public var offlineID: OfflineModelID?
+  public var triggerMode: TriggerMode?
+  public var effectiveTriggerMode: TriggerMode { triggerMode ?? .toggle }
   public var mirrors: [String: String]?
   public var adapters: [String: String]?
   public var polishPrompt: String { PolishStyle.effective(customPolishPrompt) }
@@ -110,6 +116,9 @@ public struct Preferences: Codable, Sendable {
     }
     if let value = try data.decodeIfPresent(OfflineModelID.self, forKey: .offlineID) {
       offlineID = value
+    }
+    if let value = try data.decodeIfPresent(TriggerMode.self, forKey: .triggerMode) {
+      triggerMode = value
     }
     if let value = try data.decodeIfPresent([String: String].self, forKey: .mirrors) {
       mirrors = value

@@ -40,7 +40,8 @@ struct Home: View {
   var checkIn: String {
     if stats.checkedInToday { return "✓ 今日已打卡 · 连续 \(stats.streakDays) 天" }
     if stats.streakPendingToday { return "连续 \(stats.streakDays) 天 · 今天说一句续上连胜！" }
-    return "待开麦 · 按住 " + s.prefs.keyName + " 打卡今日第一句"
+    let action = s.prefs.effectiveTriggerMode == .toggle ? "按一下 " : "按住 "
+    return "待开麦 · " + action + s.prefs.keyName + " 打卡今日第一句"
   }
   var goal: String {
     if let next = stats.next {

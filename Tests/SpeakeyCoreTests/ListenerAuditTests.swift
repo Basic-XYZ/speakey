@@ -112,3 +112,25 @@ import Testing
   }
   #expect(actions == [true, false])
 }
+
+@Test func tapToggleGateSoloTapVsComboAndDefaultMode() throws {
+  var gate = TapToggleGate()
+  // Clean solo tap toggles immediately on release.
+  gate.press(1.0)
+  #expect(gate.isPressed)
+  #expect(gate.release(1.08) == true)
+  #expect(!gate.isPressed)
+  // Holding modifier while pressing another key is a combo, not a dictation toggle.
+  gate.press(2.0)
+  gate.markDirty()
+  #expect(gate.release(2.15) == false)
+  // Excessively long hold does not accidentally toggle on release.
+  gate.press(3.0)
+  #expect(gate.release(5.0) == false)
+  // Default trigger mode is tap-to-toggle and persists hold mode round-trip.
+  var prefs = Preferences()
+  #expect(prefs.effectiveTriggerMode == .toggle)
+  prefs.triggerMode = .hold
+  let decoded = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs))
+  #expect(decoded.effectiveTriggerMode == .hold)
+}

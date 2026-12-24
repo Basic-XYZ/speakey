@@ -147,7 +147,15 @@ struct HotkeyPicker: View {
   let s: Session
   @State var recording = false
   var body: some View {
-    Menu("按住  " + s.prefs.keyName) {
+    let mode = s.prefs.effectiveTriggerMode
+    Menu((mode == .toggle ? "点按  " : "按住  ") + s.prefs.keyName) {
+      ForEach(TriggerMode.allCases, id: \.self) { item in
+        Button((item == mode ? "✓ " : "") + item.rawValue + (item == .toggle ? "（按一下说，再按结束）" : "")) {
+          s.prefs.triggerMode = item
+          s.install()
+        }
+      }
+      Divider()
       ForEach(HotkeyMonitor.keys.keys.sorted(), id: \.self) { key in
         Button(HotkeyMonitor.keys[key]!) {
           s.prefs.key = key

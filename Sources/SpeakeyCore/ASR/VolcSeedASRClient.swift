@@ -53,7 +53,6 @@ public struct VolcSeedASRClient: StreamingProvider {
     var r = URLRequest(
       url: URL(string: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")!)
     r.allHTTPHeaderFields = [
-      "X-Api-Sequence": "-1",
       "X-Api-Resource-Id": "volc.seedasr.sauc.duration",
       "X-Api-Connect-Id": UUID().uuidString,
       "X-Api-Request-Id": UUID().uuidString,
@@ -70,14 +69,23 @@ public struct VolcSeedASRClient: StreamingProvider {
     return r
   }
   func payload() throws -> Data {
-    let context = try json(["hotwords": hotwords.prefix(100).map { ["word": $0] }])
+    var req: JSON = [
+      "model_name": "bigmodel",
+      "enable_itn": true,
+      "enable_punc": true,
+      "enable_ddc": true,
+      "show_utterances": true,
+      "result_type": "full",
+    ]
+    let trimmed = hotwords.prefix(100).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    if !trimmed.isEmpty {
+      req["corpus"] = ["context": try json(["hotwords": trimmed.map { ["word": $0] }])]
+    }
     let body: JSON = [
       "user": ["uid": "Speakey"],
       "audio": ["format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1],
-      "request": [
-        "model_name": "bigmodel", "enable_itn": true, "enable_punc": true,
-        "corpus": ["context": context],
-      ],
+      "request": req,
     ]
     return try JSONSerialization.data(withJSONObject: body)
   }
@@ -103,7 +111,7 @@ public struct VolcSeedASRClient: StreamingProvider {
     guard header >= 4, flags <= 3,
       type == 15 || (type == 9 && [0x10, 0x11].contains(data[2]))
     else { throw SpeechError.invalid }
-    let offset = header + (type == 15 || flags & 1 != 0 ? 4 : 0)
+    let offset = header + (type == 15 || flags != 0 ? 4 : 0)
     guard data.count >= offset + 4 else { throw SpeechError.invalid }
     func number(at i: Int) -> Int { data[i..<i + 4].reduce(0) { $0 * 256 + Int($1) } }
     guard number(at: offset) == data.count - offset - 4 else { throw SpeechError.invalid }
@@ -131,11 +139,18 @@ public struct VolcSeedASRClient: StreamingProvider {
   }
   func receive(_ socket: Socket) async throws -> String {
     var result = ""
-    while case .data(let data) = try await socket.receive() {
+    while true {
+      let message: URLSessionWebSocketTask.Message
+      do {
+        message = try await socket.receive()
+      } catch {
+        if !result.isEmpty { return result }
+        throw error
+      }
+      guard case .data(let data) = message else { continue }
       let (text, last) = try Self.decode(data)
       if let text, !text.isEmpty { result = text }
       if last { return result }
     }
-    throw SpeechError.invalid
   }
 }

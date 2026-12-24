@@ -1,5 +1,7 @@
 import AVFoundation
 import Accelerate
+import AudioToolbox
+import CoreAudio
 
 // AVAudioEngine owns the CoreAudio device. Conversion state belongs to one serial tap.
 private final class PCMStream: @unchecked Sendable {
@@ -90,8 +92,92 @@ private enum CaptureError: LocalizedError {
 @MainActor public final class AudioCaptureEngine {
   private var engine: AVAudioEngine?
   private var configurationObserver: NSObjectProtocol?
+  private var startedAt: TimeInterval = 0
   nonisolated static func validInput(rate: Double, channels: UInt32) -> Bool {
     (8000...384000).contains(rate) && channels > 0
+  }
+  nonisolated static func isBluetoothTransport(_ transport: UInt32) -> Bool {
+    transport == kAudioDeviceTransportTypeBluetooth
+      || transport == kAudioDeviceTransportTypeBluetoothLE
+      || transport == 0x626c_7561 // 'blua'
+  }
+  nonisolated static func shouldBypassBluetoothInput(
+    inputTransport: UInt32, outputTransport: UInt32, hasBuiltInInput: Bool
+  ) -> Bool {
+    guard hasBuiltInInput else { return false }
+    return isBluetoothTransport(inputTransport)
+      && (isBluetoothTransport(outputTransport) || outputTransport == 0)
+  }
+  private nonisolated static func defaultDevice(for selector: AudioObjectPropertySelector)
+    -> AudioDeviceID?
+  {
+    var addr = AudioObjectPropertyAddress(
+      mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var id: AudioDeviceID = 0
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    guard
+      AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr, id != 0
+    else { return nil }
+    return id
+  }
+  private nonisolated static func transportType(of id: AudioDeviceID) -> UInt32 {
+    var addr = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var transport: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &transport) == noErr else {
+      return 0
+    }
+    return transport
+  }
+  private nonisolated static func hasInputChannels(_ id: AudioDeviceID) -> Bool {
+    var addr = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyStreamConfiguration, mScope: kAudioDevicePropertyScopeInput,
+      mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else {
+      return false
+    }
+    let raw = UnsafeMutableRawPointer.allocate(
+      byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return false }
+    let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+    return list.contains { $0.mNumberChannels > 0 }
+  }
+  private nonisolated static func builtInInputDevice() -> AudioDeviceID? {
+    var addr = AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard
+      AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size)
+        == noErr, size > 0
+    else { return nil }
+    let count = Int(size) / MemoryLayout<AudioDeviceID>.size
+    var ids = [AudioDeviceID](repeating: 0, count: count)
+    guard
+      AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr
+    else { return nil }
+    return ids.first {
+      transportType(of: $0) == kAudioDeviceTransportTypeBuiltIn && hasInputChannels($0)
+    }
+  }
+  /// Avoid forcing Bluetooth headphones out of A2DP stereo into HFP call mode when a built-in mic exists.
+  private nonisolated static func bluetoothBypassInputDevice() -> AudioDeviceID? {
+    guard let inputID = defaultDevice(for: kAudioHardwarePropertyDefaultInputDevice) else {
+      return nil
+    }
+    let outputTransport = defaultDevice(for: kAudioHardwarePropertyDefaultOutputDevice).map(
+      transportType(of:)) ?? 0
+    guard let builtIn = builtInInputDevice() else { return nil }
+    return shouldBypassBluetoothInput(
+      inputTransport: transportType(of: inputID), outputTransport: outputTransport,
+      hasBuiltInInput: true) ? builtIn : nil
   }
   private var sink: AsyncThrowingStream<Data, Error>.Continuation?
   public let bus = AudioLevelBus()
@@ -100,6 +186,11 @@ private enum CaptureError: LocalizedError {
     guard sink == nil else { throw URLError(.resourceUnavailable) }
     let engine = AVAudioEngine()
     let node = engine.inputNode
+    if var bypassID = Self.bluetoothBypassInputDevice(), let au = node.audioUnit {
+      _ = AudioUnitSetProperty(
+        au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &bypassID,
+        UInt32(MemoryLayout<AudioDeviceID>.size))
+    }
     let format = node.outputFormat(forBus: 0)
     let hardware = node.inputFormat(forBus: 0)
     guard Self.validInput(rate: format.sampleRate, channels: format.channelCount),
@@ -112,10 +203,16 @@ private enum CaptureError: LocalizedError {
     let pipe = try PCMStream(format, bus, end)
     self.engine = engine
     sink = end
-    // Only signal this stream. Core Audio may deliver the notification on its own thread.
+    let launchTime = ProcessInfo.processInfo.systemUptime
+    startedAt = launchTime
+    // Ignore benign warm-up reconfiguration while the engine remains active.
     configurationObserver = NotificationCenter.default.addObserver(
       forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-    ) { @Sendable _ in end.finish(throwing: CaptureError.inputChanged) }
+    ) { @Sendable _ in
+      let age = ProcessInfo.processInfo.systemUptime - launchTime
+      if age < 0.35 && engine.isRunning { return }
+      end.finish(throwing: CaptureError.inputChanged)
+    }
     node.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 90), format: nil) {
       @Sendable buffer, _ in pipe.accept(buffer)
     }
