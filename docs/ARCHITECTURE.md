@@ -61,3 +61,9 @@ MemoryStore 是 SQLite3 单写 actor，默认应用调用 open() 使用 ~/Librar
 AppLaunchGuard 在创建 Session 前获取用户级文件锁并核对包标识。重复启动时分布式通知要求原实例打开 console，激活后新进程退出。关闭窗口后菜单栏仍保留入口。
 
 scripts/build-app.sh 组装 arm64 原生应用和三项权限说明，使用 ad-hoc 签名。scripts/package-dmg.sh 构建后暂存应用与 /Applications 链接，使用 hdiutil 制作压缩只读 DMG，验证校验和、挂载签名、架构、链接和二进制一致性，成功卸载后交付镜像。未进行 Developer ID 签名或公证。
+
+## 主控台视觉组件
+
+SpeakeyTheme 统一反转主色、反转文字和输入底色。ConsoleControls 的胶囊、开关与输入面板共用 Palette。根视图和浮岛关闭系统焦点光环，输入框用 FocusState 显示单色描边。Session 的 ToastState 每次通知递增版本并设置单调时钟截止时间，只允许当前版本在 2.6 秒后关闭。右侧顶部 overlay 不参与页面排版。
+
+资源由 ./scripts/generate-icon.swift 从统一矢量网格生成。更新图标时一并提交 Resources/AppIcon.icns 和 Resources/MenuTemplate.png，重新执行测试及打包。打包时拷贝资源再签名，挂载时检查资源字节一致性。验收记录见 [UI-ACCEPTANCE.md](UI-ACCEPTANCE.md)。
