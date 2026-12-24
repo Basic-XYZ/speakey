@@ -55,9 +55,7 @@ struct MainConsoleView: View {
   var sidebar: some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 10) {
-        Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(p.accent).frame(
-          width: 38, height: 38
-        ).background(p.raised, in: RoundedRectangle(cornerRadius: 11))
+        SpeakeyBrandMark()
         VStack(alignment: .leading) {
           Text("Speakey").font(.title2.bold())
           Text("快语").foregroundStyle(p.sub).font(.caption)

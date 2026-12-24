@@ -23,6 +23,8 @@ mounted=1
 test "$(readlink "$volume/Applications")" = /Applications
 codesign --verify --strict --deep --verbose "$volume/Speakey.app"
 cmp "$volume/Speakey.app/Contents/MacOS/Speakey" build/Speakey.app/Contents/MacOS/Speakey
+cmp "$volume/Speakey.app/Contents/Resources/AppIcon.icns" Resources/AppIcon.icns
+cmp "$volume/Speakey.app/Contents/Resources/MenuTemplate.png" Resources/MenuTemplate.png
 test "$(lipo -archs "$volume/Speakey.app/Contents/MacOS/Speakey")" = arm64
 hdiutil detach "$volume"
 mounted=0

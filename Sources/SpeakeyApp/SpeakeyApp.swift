@@ -22,7 +22,7 @@ import SwiftUI
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
       ) { _ in session.ducker.restore() }
     }.defaultSize(width: 1100, height: 790).windowStyle(.hiddenTitleBar)
-    MenuBarExtra("Speakey", systemImage: "waveform") {
+    MenuBarExtra {
       Button("打开快语 Speakey") {
         openWindow(id: "console")
         NSApp.activate(ignoringOtherApps: true)
@@ -32,6 +32,8 @@ import SwiftUI
         session.ducker.restore()
         NSApp.terminate(nil)
       }.keyboardShortcut("q")
+    } label: {
+      SpeakeyBrandMark(menu: true)
     }
   }
 }
