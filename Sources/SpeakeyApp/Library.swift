@@ -171,7 +171,7 @@ struct HistoryRow: View {
       }.frame(height: 20)
       if !item.fixes.isEmpty {
         Text(item.fixes.map { $0.source + " → " + $0.word }.joined(separator: " · ")).font(.caption)
-          .foregroundStyle(s.palette.accent)
+          .foregroundStyle(s.palette.ink)
       }
       if diff { Text(item.raw).strikethrough().foregroundStyle(s.palette.sub) }
       Text(item.result).textSelection(.enabled)

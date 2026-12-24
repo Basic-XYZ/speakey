@@ -1,29 +1,44 @@
+import SpeakeyCore
 import SwiftUI
 
-struct SpeakeyBrandMark: View {
-  var menu = false
-  private static let icon = asset("AppIcon.icns", size: 48)
-  private static let template = asset("MenuTemplate.png", size: 18)
-  private static func asset(_ name: String, size: CGFloat) -> NSImage {
-    let url: URL
+@MainActor enum ThemeImages {
+  private static var cache = [ThemeID: NSImage]()
+  static func icon(_ id: ThemeID) -> NSImage {
+    if let image = cache[id] { return image }
+    let image = load("ThemeIcons/" + id.rawValue + ".png")
+    cache[id] = image
+    return image
+  }
+  static let menu: NSImage = {
+    let image = load("MenuTemplate.png")
+    image.size = NSSize(width: 18, height: 18)
+    image.isTemplate = true
+    return image
+  }()
+  private static func load(_ name: String) -> NSImage {
+    let bundled = Bundle.main.resourceURL?.appending(path: name)
     #if DEBUG
       let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appending(path: "Resources")
-      url = Bundle.main.url(forResource: name, withExtension: nil) ?? source.appending(path: name)
+        .appending(path: name)
+      let file: URL? =
+        bundled.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } ?? source
     #else
-      url = Bundle.main.bundleURL.appending(path: "Contents/Resources/" + name)
+      let file = bundled
     #endif
-    guard let image = NSImage(contentsOf: url) else { return NSApp.applicationIconImage }
-    image.size = NSSize(width: size, height: size)
-    image.isTemplate = name.hasSuffix("Template.png")
+    guard let file, let image = NSImage(contentsOf: file) else {
+      assertionFailure("Missing bundled brand asset " + name)
+      return NSApp.applicationIconImage
+    }
     return image
   }
+}
+struct SpeakeyBrandMark: View {
+  let id: ThemeID
+  var size: CGFloat = 48
   var body: some View {
-    if menu {
-      Image(nsImage: Self.template).renderingMode(.template).accessibilityLabel("快语 Speakey")
-    } else {
-      Image(nsImage: Self.icon).resizable().interpolation(.high).frame(width: 48, height: 48)
-        .accessibilityHidden(true)
-    }
+    Image(nsImage: ThemeImages.icon(id)).resizable().interpolation(.high).frame(
+      width: size, height: size
+    ).accessibilityHidden(true)
   }
 }

@@ -33,7 +33,7 @@ import SwiftUI
         NSApp.terminate(nil)
       }.keyboardShortcut("q")
     } label: {
-      SpeakeyBrandMark(menu: true)
+      Image(nsImage: ThemeImages.menu).renderingMode(.template).accessibilityLabel("快语 Speakey")
     }
   }
 }

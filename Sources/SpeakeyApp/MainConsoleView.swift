@@ -42,18 +42,24 @@ struct MainConsoleView: View {
             .animation(.spring(duration: 0.32, bounce: 0.16), value: s.toast.revision)
         }
     }.frame(minWidth: 760, minHeight: 650).background {
-      p.base.overlay { PrintDots(color: p.dot) }.ignoresSafeArea()
+      ThemePaper(p: p).ignoresSafeArea()
     }
     .foregroundStyle(p.ink).buttonStyle(
       .plain
-    ).focusEffectDisabled().toggleStyle(SpeakeySwitch(p: p)).tint(p.accent).preferredColorScheme(
-      s.prefs.light ? .light : .dark)
+    ).focusEffectDisabled().toggleStyle(SpeakeySwitch(p: p)).tint(
+      p.id == .coloredPencil ? p.ink : p.accent
+    ).preferredColorScheme(
+      s.prefs.lightAppearance ? .light : .dark
+    )
+    .onChange(of: p.id, initial: true) { _, id in
+      NSApplication.shared.applicationIconImage = ThemeImages.icon(id)
+    }
   }
   var sidebar: some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 10) {
-        SpeakeyBrandMark().frame(width: 42, height: 42).inkPanel(
-          p, fill: .black, radius: 11, width: 2, offset: 3
+        SpeakeyBrandMark(id: p.id).frame(width: 42, height: 42).inkPanel(
+          p, fill: p.id == .inkManga ? .black : p.card, radius: 11, width: 2, offset: 3
         ).rotationEffect(.degrees(-3))
         VStack(alignment: .leading) {
           Text("Speakey").font(.system(size: 21, weight: .black, design: .rounded)).italic()
@@ -82,35 +88,40 @@ struct MainConsoleView: View {
         }.focusEffectDisabled().accessibilityAddTraits(i == s.page ? .isSelected : [])
       }
       Spacer()
-      HStack(spacing: 4) {
-        ForEach([false, true], id: \.self) { light in
-          Button {
-            s.prefs.light = light
-          } label: {
-            Label(light ? "白纸" : "暗墨", systemImage: light ? "sun.max" : "moon").font(
-              .caption.weight(.bold)
-            )
-            .foregroundStyle(s.prefs.light == light ? p.accentInk : p.sub).frame(
-              maxWidth: .infinity
-            )
-            .padding(.vertical, 7).background(
-              s.prefs.light == light ? p.accent : Color.clear, in: RoundedRectangle(cornerRadius: 8)
-            )
-            .contentShape(Rectangle())
-          }.focusEffectDisabled().accessibilityAddTraits(s.prefs.light == light ? .isSelected : [])
-        }
-      }.padding(4).inkPanel(p, fill: p.card, radius: 11, width: 1.8, offset: 2)
+      ThemeSwitcher(s: s)
+      if p.id == .inkManga {
+        HStack(spacing: 4) {
+          ForEach([false, true], id: \.self) { light in
+            Button {
+              s.prefs.light = light
+            } label: {
+              Label(light ? "白纸" : "暗墨", systemImage: light ? "sun.max" : "moon").font(
+                .caption.weight(.bold)
+              )
+              .foregroundStyle(s.prefs.light == light ? p.accentInk : p.sub).frame(
+                maxWidth: .infinity
+              )
+              .padding(.vertical, 7).background(
+                s.prefs.light == light ? p.accent : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8)
+              )
+              .contentShape(Rectangle())
+            }.focusEffectDisabled().accessibilityAddTraits(
+              s.prefs.light == light ? .isSelected : [])
+          }
+        }.padding(4).inkPanel(p, fill: p.card, radius: 11, width: 1.8, offset: 2)
+      }
       VStack(alignment: .leading, spacing: 10) {
         Label(s.global ? "全局热键已就绪" : "仅应用内可用", systemImage: "keyboard").font(.caption)
           .foregroundStyle(p.sub)
-        HotkeyPicker(s: s)
+        HotkeyPicker(s: s).tint(p.ink)
         if !s.global {
           Button("打开辅助功能设置 ↗") {
             NSWorkspace.shared.open(
               URL(
                 string:
                   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-          }.font(.caption).foregroundStyle(p.accent)
+          }.font(.caption).foregroundStyle(p.ink)
         }
       }.card(p)
     }.padding(17).padding(.top, 22).frame(width: 198).background(p.side)

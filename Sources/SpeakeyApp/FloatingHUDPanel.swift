@@ -42,7 +42,7 @@ extension Phase {
 
 // Only this canvas polls the non-observable bus. No meter samples enter Session.
 struct AcousticMatrixView: View {
-  let bus: AudioLevelBus, phase: Phase, demo: Bool, color: Color
+  let bus: AudioLevelBus, phase: Phase, demo: Bool, color: Color, peakColor: Color
   @State private var origin = Date()
   var body: some View {
     TimelineView(.animation(minimumInterval: 1 / 120.0)) { clock in
@@ -69,7 +69,7 @@ struct AcousticMatrixView: View {
               let peak = CGRect(
                 x: rect.minX, y: rect.minY - 4 - 1.5 * abs(sin(time * 11 + i)), width: rect.width,
                 height: 2.3)
-              ctx.fill(Path(peak), with: .color(color))
+              ctx.fill(Path(peak), with: .color(peakColor))
             }
           }
         case .polishing:
@@ -85,7 +85,9 @@ struct AcousticMatrixView: View {
                 width: 2 * radius, height: 2 * radius)
               ctx.fill(
                 Path(ellipseIn: dot),
-                with: .color(color.opacity(min(1, 0.26 + power + (row == 0 ? 0.38 : 0)))))
+                with: .color(
+                  (power > 0.65 ? peakColor : color).opacity(
+                    min(1, 0.26 + power + (row == 0 ? 0.38 : 0)))))
             }
           }
         case .wake, .injected, .offline:
@@ -144,14 +146,16 @@ struct SpeechBubble: View {
       Text(phase == .offline ? "LOCAL" : session.scope.rawValue)
         .font(.system(size: compact ? 9 : 12, weight: .black, design: .monospaced)).italic()
         .frame(width: compact ? 36 : 54, height: compact ? 17 : 26)
-        .foregroundStyle(p.accentInk)
+        .foregroundStyle(p.id == .warmInk ? p.stampInk : p.accentInk)
         .inkPanel(
-          p, fill: p.accent, radius: compact ? 3 : 4, width: compact ? 1.2 : 1.8,
+          p, fill: p.id == .warmInk ? p.stamp : p.accent, radius: compact ? 3 : 4,
+          width: compact ? 1.2 : 1.8,
           offset: compact ? 1 : 2
         )
         .rotationEffect(.degrees(-3))
       AcousticMatrixView(
-        bus: session.capture.bus, phase: phase, demo: session.preview, color: p.accent
+        bus: session.capture.bus, phase: phase, demo: session.preview, color: p.accent,
+        peakColor: p.peak
       )
       .frame(width: compact ? M.waveWidth : 136, height: compact ? M.waveHeight : 42)
       Text(phase.lettering)
