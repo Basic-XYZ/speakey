@@ -148,16 +148,22 @@ private let backup = LLMProviderConfig("second", "https://backup.example/v1", "o
   #expect(!LLMCorrectionClient.bypass("嗯好的", threshold: 25))
   #expect(!LLMCorrectionClient.bypass("好的", threshold: 0))
 }
-@Test func keychainLifecycle() throws {
-  let store = KeychainStore(service: "app.speakey.tests." + UUID().uuidString)
-  defer { try? store.remove("test") }
+@Test func localCredentialLifecycle() throws {
+  let store = credentialFixture()
+  defer { try? FileManager.default.removeItem(at: store.fileURL.deletingLastPathComponent()) }
+  #expect(!store.configured("test"))
+  try store.set("other", "  ")
+  #expect(!store.configured("other"))
   #expect(try store.read("test") == nil)
   try store.set("test", "fixture")
   #expect(try store.read("test") == "fixture")
+  #expect(store.configured("test"))
   try store.set("test", "更新")
   #expect(try store.read("test") == "更新")
   try store.remove("test")
   try store.remove("test")
+  #expect(!store.configured("test"))
+  #expect(try store.read("other") == "  ")
   #expect(try store.read("test") == nil)
 }
 private struct Disconnected: ASRProvider {

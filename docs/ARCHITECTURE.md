@@ -16,11 +16,11 @@ Apple Silicon，macOS 15 起，Swift 6。使用系统同步原语、CoreAudio、
 ## 服务与隐私
 
 - 火山 Seed-ASR 2.0 的听写和测速共用 bigmodel_async WebSocket。火山专用临时 URLSession 设置 `connectionProxyDictionary = [:]` 请求直连，其他服务沿用原网络设置。
-  - 优先读取钥匙串 `seed.apikey`，仅发送 `X-Api-Key` 作为凭据。缺失或全空白时才读取 `seed.id` 和 `seed.token`，分别发送 `X-Api-App-Key` 和 `X-Api-Access-Key`。双字段不全报凭据错误，钥匙串读取错误直接上抛，服务拒绝后不自动换凭据重试。
+  - 优先读取本机凭据文件中的 `seed.apikey`，仅发送 `X-Api-Key` 作为凭据。缺失或全空白时才读取 `seed.id` 和 `seed.token`，分别发送 `X-Api-App-Key` 和 `X-Api-Access-Key`。双字段不全报凭据错误，凭据文件读取错误直接上抛，服务拒绝后不自动换凭据重试。
   - 两种模式均发送 `X-Api-Resource-Id: volc.seedasr.sauc.duration` 和每次请求新生成的 `X-Api-Connect-Id`、`X-Api-Request-Id`。首包请求携带 corpus.context 热词 JSON 字符串，接收支持 gzip 与非压缩帧。实际资源权限和服务端行为需用对应账户联调。
 - 阿里云通义共用 API Key，支持经典域名或北京工作空间。Fun-ASR 通过 run-task、二进制 PCM、finish-task 传输，预编译词表由用户提供 vocabulary_id，动态词表走 input.context 的 user/input_text，最长 400 字。Qwen-ASR 使用 session.update、Base64 append、commit 和 session.finish，错词映射在本机生效。参考 [Fun 客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events) 和 [Qwen 客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)。
 - 预设只是可编辑起点，模型和接入点可用性取决于供应商。Base URL 需包含版本路径，不含查询参数或身份信息。按协议追加 chat/completions 或 messages；仅回环地址允许 HTTP，禁跟随重定向。探测发送固定短句，可能产生供应商费用。
-- KeychainStore 用 SecItem 的 service 与 account 隔离凭据，中转站更换地址需重新保存。UserDefaults 存非密钥偏好。麦克风数据和动态词表交给所选 ASR，听写文本和内存语境仅在需要润色时交给已选主备模型，未接入遥测。不要在地址或模型名中嵌入秘密。从临时签名切换至证书签名或更换签名身份时系统可能要求重新授权。
+- `KeychainStore` 保留原有接口，按 account 在 `~/Library/Application Support/Speakey/credentials.json` 存储明文凭据。目录 `0700`，文件 `0600`，同一用户进程仍可读取。拒绝目录或文件软链，进程内串行读改写，同目录独占创建临时文件，写入排序 JSON 后执行 fsync 和原子替换。自定义 service 使用隔离的临时目录。凭据不进入日志、SQLite、UserDefaults 或 Git。不访问旧钥匙串，升级后需要重新填写。中转站更换地址需重新保存。UserDefaults 存非密钥偏好。麦克风数据和动态词表交给所选 ASR，听写文本和内存语境仅在需要润色时交给已选主备模型，未接入遥测。不要在地址或模型名中嵌入秘密。更换签名身份后可能需要重新授权辅助功能。
 
 ## M2 四层上下文与本地记忆
 
@@ -85,7 +85,7 @@ Ink.swift 和 ThemeMaterials.swift 提供主控台与气泡共用的纸张、描
 
 ## Wave A · 引擎、录音与隐私
 
-- 预设列表决定可用模型，Preferences 解码时按 ID 保留用户字段，淘汰旧预设和失效主备引用。编辑草稿与主备选择独立，总开关关闭时保留选择。钥匙串状态检查禁止交互，只返回是否有非空凭据。Ollama 查询本机 /api/tags，禁止跟随重定向。卡片状态不证明供应商已接受密钥。
+- 预设列表决定可用模型，Preferences 解码时按 ID 保留用户字段，淘汰旧预设和失效主备引用。编辑草稿与主备选择独立，总开关关闭时保留选择。本机凭据状态检查无需系统交互，只返回是否有非空凭据。Ollama 查询本机 /api/tags，禁止跟随重定向。卡片状态不证明供应商已接受密钥。
 - CorrectionRequest.systemPrompt 同时用于首次与历史润色，固定防注入和忠实度指令后只追加一套风格。自定义内容非空时覆盖 PolishStyle.defaultPrompt。长度检查不计排版空白与行首项目符号，另设总长度上限，数字、版本、网址和反引号代码仍按原文逐一核对。
 - OfflineModelID 固定每份文件的来源提交、字节数和 SHA-256。按完整文件清单计算十进制 MB，SenseVoice-Small INT8 约 240、Qwen3-ASR MLX 8-bit 约 1011、Paraformer-zh INT8 约 243、Whisper Turbo Q8 约 874。默认不下载，安装与启动复核均校验文件，模型和本机适配器都就绪才选择该模型。
 - PlaybackQueue 在串行后台队列中按 PID 查询已运行的 Music、Spotify，仅使用已有自动化许可。动态加载 MediaRemote 作为补充，私有接口的可用性取决于系统版本。显式暂停成功且确认暂停才记录所有权，结束、超时、错误或退出时仅向仍暂停的同一 PID 发一次播放命令。状态未知或暂停失败时尝试降音量。

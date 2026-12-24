@@ -284,7 +284,7 @@ private struct ModelEditor: View {
       HStack {
         if config.id != "Ollama" {
           FormRow(title: "API Key") {
-            SecureField("仅存入 macOS 钥匙串 · 留空保留原值", text: $secret).speakeyInput(p)
+            SecureField("仅保存在本机专属凭据文件 · 留空保留原值", text: $secret).speakeyInput(p)
           }
         } else {
           Text("本机 Ollama · 仅使用已安装的模型").foregroundStyle(p.sub)
@@ -324,7 +324,7 @@ private struct SecretField: View {
   @State var secret = ""
   var body: some View {
     FormRow(title: label) {
-      SecureField("仅存入 macOS 钥匙串 · 留空保留原值", text: $secret).speakeyInput(s.palette)
+      SecureField("仅保存在本机专属凭据文件 · 留空保留原值", text: $secret).speakeyInput(s.palette)
       Button("保存") {
         do {
           try s.keys.set(account, secret.trimmingCharacters(in: .whitespacesAndNewlines))
