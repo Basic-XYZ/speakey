@@ -17,8 +17,11 @@ enum SpeechService: String, Codable, CaseIterable {
 struct Preferences: Codable {
   var excluded: String?
   var clipboard: Bool?
-  var light = false, accent = Accent.silver.rawValue, service = SpeechService.seed, workspace = "",
-    vocabulary = "", automatic = true, download = false
+  var sounds: Bool?
+  var mirror: String?
+  var adapterPath: String?
+  var light = false, service = SpeechService.seed, workspace = "",
+    vocabulary = "", automatic = true
   var main = "", backup = "", models = LLMProviderConfig.presets, threshold = 25, duck = false
   var key: UInt16 = 61, flags: UInt = 0, keyName = "右 ⌥"
 }
@@ -48,6 +51,14 @@ struct Preferences: Codable {
   var indexes = [Scope: SceneIndex]()
   var styles = StyleProfile.defaults
   let harvester = ContextHarvester()
+  let models = OfflineModelManager()
+  let sound = TactileSoundPlayer()
+  var modelState = ModelState.absent
+  var model: ModelMeta?
+  var managing = false
+  var localMode: LocalMode?
+  var localMessage = ""
+  var recording = false
   var listener: Task<Void, Never>?
   let capture = AudioCaptureEngine(), keys = KeychainStore(), monitor = HotkeyMonitor(),
     ducker = SystemAudioDucker()
@@ -65,6 +76,7 @@ struct Preferences: Codable {
       }
     }
     load()
+    manage(.restore)
   }
   var palette: Palette { Palette(prefs) }
   var preview: Bool { demo || phase == nil }
@@ -103,6 +115,14 @@ struct Preferences: Codable {
     }
   }
   func show(_ next: Phase) {
+    if prefs.sounds != false && phase != next {
+      switch next {
+      case .wake: sound.play(.wake)
+      case .offline: sound.play(.offlineOrError)
+      case .injected: sound.play(.injected)
+      default: break
+      }
+    }
     phase = next
     if panel == nil { panel = FloatingHUDPanel(self) }
     panel?.displayIsland()
@@ -112,6 +132,9 @@ struct Preferences: Codable {
     phase = nil
     demo = false
     busy = false
+    recording = false
+    localMode = nil
+    localMessage = ""
     held = false
   }
   func simulate(offline: Bool = false) {
@@ -126,6 +149,7 @@ struct Preferences: Codable {
     Task {
       show(.wake)
       try? await Task.sleep(for: .milliseconds(420))
+      if offline { localMessage = "演示 · " + offlineProvider.preferred.rawValue }
       show(offline ? .offline : .listening)
       try? await Task.sleep(for: .milliseconds(1700))
       if offline {
@@ -150,10 +174,11 @@ struct Preferences: Codable {
   func stop() {
     held = false
     cutoff?.cancel()
-    if phase == .listening || phase == .wake {
+    if recording {
+      recording = false
       capture.stop()
       ducker.restore()
-      show(.polishing)
+      if localMode == nil { show(.polishing) }
     }
   }
   func begin(inject: Bool) {
@@ -182,7 +207,17 @@ struct Preferences: Codable {
         close()
       }
       do {
-        let engine = try provider(prefs.service, words: words)
+        let automatic = prefs.automatic
+        let local = offlineProvider
+        let engine: any ASRProvider
+        do {
+          let primary = try provider(prefs.service, words: words)
+          engine = ASRRouter(primary, automatic: automatic, local: local) {
+            await self.setLocal(local.preferred)
+          }
+        } catch SpeechError.credentials where automatic {
+          engine = local
+        }
         guard
           AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
             || AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
@@ -192,21 +227,24 @@ struct Preferences: Codable {
         show(.wake)
         start = Date()
         let stream = try capture.start()
+        recording = true
         if prefs.duck { ducker.lower() }
         cutoff = Task {
           try? await Task.sleep(for: .milliseconds(320))
           if !Task.isCancelled && phase == .wake { show(.listening) }
-          try? await Task.sleep(for: .seconds(90))
+          try? await Task.sleep(for: .milliseconds(89680))
           if !Task.isCancelled { stop() }
         }
-        let raw = try await ASRRouter(engine, automatic: prefs.automatic).transcribe(stream)
+        let raw = try await engine.transcribe(stream)
         stop()
         let seconds = -start.timeIntervalSinceNow
         let pass = index.pass.apply(raw)
         var result = pass.text
         do {
-          result = try await polish(
-            pass, scope, reference: harvester.snapshot(bundle), words: words)
+          if localMode == nil {
+            result = try await polish(
+              pass, scope, reference: harvester.snapshot(bundle), words: words)
+          }
         } catch { notice = "润色失败，已保留本机纠偏结果" }
         sample = Record(raw, result, scope, seconds: seconds)
         sample.pass1 = pass.text
@@ -235,7 +273,11 @@ struct Preferences: Codable {
         ducker.restore()
         cutoff?.cancel()
         notice = error.localizedDescription
-        if case SpeechError.offline = error {
+        if prefs.sounds != false && phase != .offline && localMode == nil {
+          sound.play(.offlineOrError)
+        }
+        if localMode != nil {
+          localMessage = error.localizedDescription
           show(.offline)
           try? await Task.sleep(for: .seconds(2))
         } else if inject {

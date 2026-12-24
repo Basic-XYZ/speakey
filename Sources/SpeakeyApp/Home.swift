@@ -25,7 +25,7 @@ struct Home: View {
         } label: {
           Label(s.idle ? "麦克风试说" : "结束试说", systemImage: s.idle ? "mic.fill" : "stop.fill").chip(
             p, true)
-        }.disabled(s.demo || (!s.idle && s.phase != .listening && s.phase != .wake))
+        }.disabled(s.demo || (!s.idle && !s.recording))
           .padding(.trailing, 10)
       }
       HStack(spacing: 22) {
@@ -34,7 +34,7 @@ struct Home: View {
         AcousticMatrixView(
           bus: s.capture.bus, phase: s.phase ?? .listening, demo: s.preview, color: p.accent
         ).frame(width: 202)
-        Text(s.phase?.rawValue ?? "预览").foregroundStyle(p.sub)
+        Text(s.localMode?.rawValue ?? s.phase?.rawValue ?? "预览").foregroundStyle(p.sub)
       }.frame(maxWidth: .infinity).padding(12).background(
         p.base, in: RoundedRectangle(cornerRadius: 13))
       Group {

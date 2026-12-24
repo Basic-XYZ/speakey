@@ -41,16 +41,7 @@ struct Engines: View {
         }
       }.card(p)
     }
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text("SenseVoice · 本地").bold()
-        Spacer()
-        Text(s.prefs.download ? "已登记需求 · M3 开放下载" : "未安装 · M3 开放").foregroundStyle(p.sub)
-      }
-      Toggle("按需下载", isOn: $s.prefs.download)
-      Toggle("断网自动接管（安装后生效）", isOn: $s.prefs.automatic)
-      Toggle("录音时降低系统音量", isOn: $s.prefs.duck)
-    }.toggleStyle(.switch).card(p)
+    OfflineSettings(s: s)
     Text("纠偏与润色").font(.headline)
     VStack(alignment: .leading, spacing: 14) {
       HStack {

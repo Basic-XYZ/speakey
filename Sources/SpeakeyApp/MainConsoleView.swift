@@ -27,22 +27,6 @@ struct MainConsoleView: View {
         HStack {
           Text(pages[s.page]).font(.system(size: 25, weight: .bold))
           Spacer()
-          ForEach(Accent.allCases, id: \.self) { accent in
-            Button {
-              s.prefs.accent = accent.rawValue
-            } label: {
-              Circle().fill(Color(rgb: accent.rgb(light: s.prefs.light))).frame(
-                width: 14, height: 14
-              ).padding(3).overlay(
-                Circle().stroke(s.prefs.accent == accent.rawValue ? p.ink : Color.clear))
-            }.help(accent.rawValue)
-          }
-          Button {
-            s.prefs.light.toggle()
-          } label: {
-            Image(systemName: s.prefs.light ? "moon" : "sun.max").padding(8).background(
-              p.raised, in: Circle())
-          }.help("切换外观")
         }
         if !s.notice.isEmpty {
           HStack {
@@ -96,6 +80,22 @@ struct MainConsoleView: View {
         }
       }
       Spacer()
+      HStack(spacing: 4) {
+        ForEach([false, true], id: \.self) { light in
+          Button {
+            s.prefs.light = light
+          } label: {
+            Label(light ? "亮色" : "暗色", systemImage: light ? "sun.max" : "moon").font(
+              .caption.weight(.medium)
+            )
+            .foregroundStyle(s.prefs.light == light ? p.accent : p.sub).frame(maxWidth: .infinity)
+            .padding(.vertical, 7).background(
+              s.prefs.light == light ? p.raised : Color.clear, in: RoundedRectangle(cornerRadius: 8)
+            )
+            .contentShape(Rectangle())
+          }.accessibilityAddTraits(s.prefs.light == light ? .isSelected : [])
+        }
+      }.padding(4).background(p.base, in: RoundedRectangle(cornerRadius: 11))
       VStack(alignment: .leading, spacing: 10) {
         Label(s.global ? "全局热键已就绪" : "仅应用内可用", systemImage: "keyboard").font(.caption)
           .foregroundStyle(p.sub)

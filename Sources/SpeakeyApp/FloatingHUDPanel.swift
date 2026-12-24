@@ -19,7 +19,7 @@ struct Palette {
     ink = Color(rgb: t.text)
     sub = Color(rgb: t.secondary)
     line = Color(rgb: t.border).opacity(0.11)
-    accent = Color(rgb: (Accent(rawValue: prefs.accent) ?? .silver).rgb(light: prefs.light))
+    accent = Color(rgb: t.accent)
   }
 }
 struct AcousticMatrixView: View {
@@ -82,7 +82,7 @@ struct Island: View {
   var body: some View {
     let p = session.palette
     let mode = session.phase ?? .wake
-    let tint = mode == .offline ? Color(rgb: 0x3B82F6) : p.accent
+    let tint = p.accent
     VStack(spacing: 6) {
       if let term = session.learned {
         AutoLearnToastView(session: session, term: term)
@@ -103,7 +103,8 @@ struct Island: View {
           }.shadow(color: .black.opacity(0.24), radius: 6, y: 3)
         }
         if mode == .polishing || mode == .offline {
-          Text(mode == .offline ? "网络已断开 · 本地模型未安装" : "正在按语境整理表达").font(.caption).padding(7)
+          Text(mode == .offline ? session.localMessage : "正在按语境整理表达").font(.caption).lineLimit(1)
+            .padding(7)
             .background(p.card, in: Capsule())
         }
       }

@@ -13,12 +13,11 @@ import Testing
   #expect(SpeakeyTheme.dark.base == 0x090B0F)
   #expect(SpeakeyTheme.light.base == 0xF4F6FA)
 }
-@Test func accents() {
-  #expect(
-    Accent.allCases.map { $0.rgb(light: false) } == [
-      0xE2E8F0, 0x3B82F6, 0x10B981, 0x818CF8, 0xF59E0B,
-    ])
-  #expect(Accent.silver.rgb(light: true) == 0x0F172A)
+@Test func monochromeContrast() {
+  #expect(SpeakeyTheme.dark.accent == 0xE2E8F0)
+  #expect(SpeakeyTheme.light.accent == 0x0F172A)
+  #expect(SpeakeyTheme.dark.accent > SpeakeyTheme.dark.raised)
+  #expect(SpeakeyTheme.light.accent < SpeakeyTheme.light.side)
 }
 @Test func quickAdd() {
   #expect(Term(" Speakey ")?.word == "Speakey")

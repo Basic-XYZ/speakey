@@ -17,9 +17,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>app.speakey.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSMicrophoneUsageDescription</key><string>试说或按住快捷键时录音，将语音发送到你选定的识别服务。</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>离线接管时，仅在本机使用 Apple 语音识别听写中文。</string>
 <key>NSAccessibilityUsageDescription</key><string>响应全局快捷键，将识别结果写入当前光标。</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
