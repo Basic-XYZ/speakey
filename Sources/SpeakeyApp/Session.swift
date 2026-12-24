@@ -9,22 +9,6 @@ enum Phase: String, CaseIterable {
   case injected = "完成"
   case offline = "离线"
 }
-enum SpeechService: String, Codable, CaseIterable {
-  case seed = "Seed-ASR 2.0"
-  case fun = "Fun-ASR"
-  case qwen = "Qwen-ASR"
-}
-struct Preferences: Codable {
-  var excluded: String?
-  var clipboard: Bool?
-  var sounds: Bool?
-  var mirror: String?
-  var adapterPath: String?
-  var light = false, service = SpeechService.seed, workspace = "",
-    vocabulary = "", automatic = true
-  var main = "", backup = "", models = LLMProviderConfig.presets, threshold = 25, duck = false
-  var key: UInt16 = 61, flags: UInt = 0, keyName = "右 ⌥"
-}
 @MainActor @Observable final class Session {
   var prefs: Preferences {
     didSet {
