@@ -195,7 +195,12 @@ public actor OfflineModelManager {
     }
   }
   public func restore() async throws {
-    guard fm.fileExists(atPath: target.path) else { return }
+    guard work == nil else { throw ModelError.busy }
+    installed = nil
+    guard fm.fileExists(atPath: target.path) else {
+      state = .absent
+      return
+    }
     try await run(nil)
   }
   public func download(from source: String? = nil) async throws {

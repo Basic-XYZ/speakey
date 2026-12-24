@@ -1,6 +1,7 @@
 import AVFoundation
 import SpeakeyCore
 import SwiftUI
+import os
 
 enum Phase: String, CaseIterable {
   case wake = "唤醒"
@@ -12,6 +13,10 @@ enum Phase: String, CaseIterable {
 @MainActor @Observable final class Session {
   var prefs: Preferences {
     didSet {
+      if prefs.workspace != oldValue.workspace || prefs.vocabulary != oldValue.vocabulary {
+        asrTickets.invalidate()
+        asrTime = [:]
+      }
       do { UserDefaults.standard.set(try JSONEncoder().encode(prefs), forKey: "preferences") } catch
       { notice = error.localizedDescription }
     }
@@ -32,12 +37,17 @@ enum Phase: String, CaseIterable {
       }
     }
   }
-  private(set) var global = false
+  private let log = Logger(subsystem: "app.speakey.mac", category: "Dictation")
+  private(set) var hotkeyStatus = HotkeyStatus.unavailable
+  var global: Bool { hotkeyStatus.connected }
+  @ObservationIgnored private var wakeWatch: Task<Void, Never>?
   @ObservationIgnored private var permissionWatch: Task<Void, Never>?
   @ObservationIgnored var revealConsole: (() -> Void)?
   var phase: Phase?
   var demo = false
   var scope = Scope.CODE
+  @ObservationIgnored var asrTickets = ProbeTickets<SpeechService>()
+  @ObservationIgnored var llmTickets = ProbeTickets<String>()
   var asrTime = [SpeechService: Int]()
   var llmTime = [String: Int]()
   var terms = [Term]()
@@ -49,6 +59,7 @@ enum Phase: String, CaseIterable {
   var database: MemoryStore?
   var revision = 0
   var recordVersion = 0
+  var repolishing = Set<UUID>()
   var ready = false
   var indexes = [Scope: SceneIndex]()
   var styles = StyleProfile.defaults
@@ -73,6 +84,7 @@ enum Phase: String, CaseIterable {
     ducker = SystemAudioDucker()
   var panel: FloatingHUDPanel?
   private var start = Date()
+  private var captureSeconds: TimeInterval = 0
   private var held = false
   private var busy = false
   private var cutoff: Task<Void, Never>?
@@ -91,26 +103,43 @@ enum Phase: String, CaseIterable {
   var idle: Bool { !busy && ready && !deletingTerm }
   func stopPermissionWatch() {
     permissionWatch?.cancel()
+    wakeWatch?.cancel()
     permissionWatch = nil
+    wakeWatch = nil
+    monitor.stop()
   }
+
   func install() {
-    global = monitor.install(key: prefs.key, flags: .init(rawValue: prefs.flags)) {
-      [weak self] down in
+    _ = monitor.install(
+      key: prefs.key, flags: .init(rawValue: prefs.flags),
+      feedback: { [weak self] in self?.hotkeyStatus = $0 }
+    ) { [weak self] down in
       guard let self else { return }
       if down { begin(inject: true) } else if held { stop() }
     }
-    if global {
-      stopPermissionWatch()
-    } else if permissionWatch == nil {
-      permissionWatch = Task { [weak self] in
-        while !Task.isCancelled {
-          do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
-          guard let self, !Task.isCancelled, !self.global else { return }
-          // Reinstalling the monitor releases its hold gate. Never interrupt an active trial.
-          if !self.held && AXIsProcessTrusted() { self.install() }
-        }
+    hotkeyStatus = monitor.status
+    guard permissionWatch == nil else { return }
+    permissionWatch = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+        guard let self else { return }
+        monitor.refresh()
       }
     }
+    wakeWatch = Task { [weak self] in
+      for await _ in NSWorkspace.shared.notificationCenter.notifications(
+        named: NSWorkspace.didWakeNotification)
+      {
+        guard let self, !Task.isCancelled else { return }
+        install()
+      }
+    }
+  }
+
+  private func refused(_ reason: String, reveal: Bool = true) {
+    log.notice("begin refused ready=\(self.ready) busy=\(self.busy) deleting=\(self.deletingTerm)")
+    notice = reason
+    if reveal { showConsole() }
   }
 
   private func showConsole() {
@@ -128,12 +157,16 @@ enum Phase: String, CaseIterable {
       hotwords: words, qwen: type == .qwen)
   }
   func probe(_ type: SpeechService) {
+    let ticket = asrTickets.begin(type)
     Task {
       do {
         let engine = try provider(type)
-        asrTime[type] = try await engine.probe()
+        let time = try await engine.probe()
+        guard asrTickets.isCurrent(ticket, for: type) else { return }
+        asrTime[type] = time
         notice = "已连接 · 静音探测"
       } catch {
+        guard asrTickets.isCurrent(ticket, for: type) else { return }
         asrTime[type] = nil
         notice = error.localizedDescription
       }
@@ -148,6 +181,7 @@ enum Phase: String, CaseIterable {
       default: break
       }
     }
+    log.info("phase=\(next.rawValue, privacy: .public)")
     phase = next
     if panel == nil { panel = FloatingHUDPanel(self) }
     panel?.displayIsland()
@@ -198,13 +232,22 @@ enum Phase: String, CaseIterable {
     cutoff?.cancel()
     if recording {
       recording = false
+      captureSeconds = max(0, -start.timeIntervalSinceNow)
       capture.stop()
       restorePlayback()
       if localMode == nil { show(.polishing) }
     }
   }
   func begin(inject: Bool) {
-    guard idle else { return }
+    log.info("begin inject=\(inject)")
+    guard idle else {
+      refused(!ready ? "记忆库未就绪，请检查本机存储后重试" : "正在处理上一项操作，请稍后再试", reveal: !busy)
+      return
+    }
+    if inject && HotkeyMonitor.secureInput {
+      refused("安全输入已开启，暂停听写")
+      return
+    }
     listener?.cancel()
     learned = nil
     panel?.orderOut(nil)
@@ -214,21 +257,20 @@ enum Phase: String, CaseIterable {
       inject && frontID == Bundle.main.bundleIdentifier && app?.processIdentifier == getpid()
     let privacyNotice = "当前应用或密码框已受隐私保护，禁止听写上屏"
     if inConsole && (Privacy.blocked(frontID, deny: deny) || TextInjector.protectedLocalFocus) {
-      notice = privacyNotice
+      refused(privacyNotice, reveal: false)
       return
     }
     let copyTrial = inConsole && !TextInjector.hasEditableFocusInCurrentApp()
     let injector: TextInjector?
     if inject && !copyTrial {
       guard AXIsProcessTrusted() else {
-        notice = "未获辅助功能授权：请在系统设置中重新开关 Speakey 权限"
-        if global { install() }
+        notice = "请授权辅助功能。若已勾选仍无效，请选中 Speakey 点左下角「-」移除后再点「+」重新添加"
+        monitor.refresh()
         showConsole()
         return
       }
       guard let target = TextInjector(deny: deny), target.pid == app?.processIdentifier else {
-        notice = privacyNotice
-        if !inConsole { showConsole() }
+        refused(privacyNotice, reveal: !inConsole)
         return
       }
       injector = target
@@ -237,7 +279,10 @@ enum Phase: String, CaseIterable {
     }
     let bundle = injector == nil ? "" : frontID
     scope = injector == nil ? .CODE : ContextHarvester.scope(bundle, app?.localizedName ?? "")
-    guard let index = indexes[scope], let database else { return }
+    guard let index = indexes[scope], let database else {
+      refused("记忆库或词库索引未就绪，请稍后重试")
+      return
+    }
     let words = index.hot.build(harvester.snapshot(bundle)?.keywords ?? [])
     busy = true
     held = inject
@@ -252,6 +297,28 @@ enum Phase: String, CaseIterable {
         close()
       }
       do {
+        let permission = AVCaptureDevice.authorizationStatus(for: .audio)
+        log.info("mic status=\(permission.rawValue)")
+        if permission == .notDetermined {
+          notice = "首次听写需要麦克风权限，允许后请再按住热键"
+          if inject { showConsole() }
+          guard await AVCaptureDevice.requestAccess(for: .audio) else { throw SpeechError.denied }
+
+        } else if permission != .authorized {
+          throw SpeechError.denied
+        }
+        switch MicrophoneStart.afterAuthorization(
+          requested: permission == .notDetermined, inject: inject, held: held)
+        {
+        case .start: break
+        case .retry:
+          notice = "已获麦克风权限，请回到输入框再按住热键"
+          return
+        case .released:
+          refused("热键已松开，请按住直到出现气泡")
+          return
+        }
+        show(.wake)
         let automatic = prefs.automatic
         let local = offlineProvider
         let engine: ASRRouter
@@ -263,15 +330,9 @@ enum Phase: String, CaseIterable {
         } catch SpeechError.credentials where automatic {
           engine = ASRRouter(local, automatic: false)
         }
-        guard
-          AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-            || AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
-        else { throw SpeechError.denied }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else { throw SpeechError.denied }
-        guard held || !inject else { return }
-        show(.wake)
         start = Date()
         let stream = try capture.start()
+        log.info("capture started")
         recording = true
         let retain = prefs.keepRecordings != false
         if prefs.pauseMusic != false {
@@ -287,7 +348,7 @@ enum Phase: String, CaseIterable {
         }
         let (raw, pcm) = try await engine.recognize(stream, retainPCM: retain)
         stop()
-        let seconds = -start.timeIntervalSinceNow
+        let seconds = captureSeconds
         let pass = index.pass.apply(raw)
         var result = pass.text
         do {
@@ -338,6 +399,7 @@ enum Phase: String, CaseIterable {
         capture.stop()
         restorePlayback()
         cutoff?.cancel()
+        log.error("failed code=\((error as NSError).code)")
         notice = error.localizedDescription
         if prefs.sounds != false && phase != .offline && localMode == nil {
           sound.play(.offlineOrError)

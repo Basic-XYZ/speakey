@@ -173,13 +173,13 @@ public struct ContextOptions: Equatable, Sendable {
     }
   }
   public func snapshot(_ id: String) -> ContextSnapshot? {
-    guard id == active, let entry = cache.get(id) else { return nil }
+    guard !HotkeyMonitor.secureInput, id == active, let entry = cache.get(id) else { return nil }
     if entry.clipboard != nil && (clipDate?.timeIntervalSinceNow ?? -60) <= -60 { return nil }
     return entry
   }
   private func refresh() async {
     cache.expire(Date())
-    guard options.input || options.docs || options.chat || options.code || options.clipboard,
+    guard !HotkeyMonitor.secureInput, options.input || options.docs || options.chat || options.code || options.clipboard,
       let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
       id != Bundle.main.bundleIdentifier, AXIsProcessTrusted(),
       !Privacy.blocked(id, deny: options.deny)
@@ -196,7 +196,7 @@ public struct ContextOptions: Equatable, Sendable {
     let name = app.localizedName ?? ""
     let result = await Task.detached(priority: .utility) { Self.scan(pid, id, name, settings) }
       .value
-    guard version == generation, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+    guard !HotkeyMonitor.secureInput, version == generation, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
       let result
     else {
       active = nil

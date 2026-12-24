@@ -41,7 +41,10 @@ public enum FaithfulnessGuard {
     let body = value.replacingOccurrences(
       of: #"(?m)^[ \t]*[-+*•][ \t]+"#, with: "", options: .regularExpression)
     let contentLength = body.filter { !$0.isWhitespace }.count
-    guard !value.isEmpty, value.count <= original.count * 2 + 32,
+    // Reject severely truncated responses even if a relay omits finish_reason.
+    let originalLength = original.filter { !$0.isWhitespace }.count
+    guard originalLength < 24 || contentLength * 2 >= originalLength,
+      !value.isEmpty, value.count <= original.count * 2 + 32,
       body.range(
         of:
           #"(?i)^\s*[*#>\s]*(好的|当然|没问题|已为|以下是|这是.{0,10}润色|润色如下|润色后|修改如下|sure\b|here(?:'s| is)\b)"#,

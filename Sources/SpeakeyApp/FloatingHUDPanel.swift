@@ -21,7 +21,9 @@ final class FloatingHUDPanel: NSPanel {
   }
   override var canBecomeKey: Bool { false }
   func displayIsland() {
-    if let screen = NSScreen.main?.visibleFrame {
+    let target = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+      ?? NSScreen.main ?? NSScreen.screens.first
+    if let screen = target?.visibleFrame {
       setFrameOrigin(.init(x: screen.midX - ComicHUDMetrics.panelWidth / 2, y: screen.minY + 48))
     }
     orderFrontRegardless()

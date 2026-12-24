@@ -112,18 +112,31 @@ struct MainConsoleView: View {
         }.padding(4).inkPanel(p, fill: p.card, radius: 11, width: 1.8, offset: 2)
       }
       VStack(alignment: .leading, spacing: 10) {
-        Label(s.global ? "全局热键已就绪" : "仅应用内可用", systemImage: "keyboard").font(.caption)
+        Label(s.hotkeyStatus.rawValue, systemImage: "keyboard").font(.caption)
           .foregroundStyle(p.sub)
         HotkeyPicker(s: s).tint(p.ink)
-        if !s.global {
-          Button("打开辅助功能设置 ↗") {
-            _ = HotkeyMonitor.requestAccessibilityPrompt()
-            s.notice = "若 Speakey 已勾选但仍未生效，请先关闭再重新打开一次开关"
+        switch s.hotkeyStatus {
+        case .accessibility, .input, .unavailable:
+          let input = s.hotkeyStatus != .accessibility
+          Button(input ? "打开输入监控设置 ↗" : "打开辅助功能设置 ↗") {
+            if input {
+              _ = CGRequestListenEventAccess()
+            } else {
+              _ = HotkeyMonitor.requestAccessibilityPrompt()
+            }
+            s.notice = "若已勾选仍无效，请选中 Speakey 点左下角「-」移除后再点「+」重新添加"
+            let pane = input ? "Privacy_ListenEvent" : "Privacy_Accessibility"
             NSWorkspace.shared.open(
-              URL(
-                string:
-                  "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+              URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane)!)
           }.font(.caption).foregroundStyle(p.ink)
+          if s.hotkeyStatus == .unavailable {
+            Button("重连全局热键 ↻") {
+              s.install()
+              if !s.global { s.notice = "未连接，请检查输入监控和辅助功能授权后退出并重新启动 Speakey" }
+            }.font(.caption)
+          }
+        case .secure: Text("请退出密码输入框").font(.caption)
+        case .listening, .verified: EmptyView()
         }
       }.card(p)
     }.padding(17).padding(.top, 22).frame(width: 198).background(p.side)

@@ -1,5 +1,7 @@
 import AppKit
 @preconcurrency import ApplicationServices
+import Carbon
+import os
 
 public struct HoldGate {
   public init() {}
@@ -19,6 +21,65 @@ public struct HoldGate {
     return active
   }
 }
+public enum HotkeyStatus: String, Sendable {
+  case accessibility = "需授权辅助功能"
+  case input = "需授权输入监控"
+  case secure = "安全输入中 · 暂停"
+  case unavailable = "全局监听未连接"
+  case listening = "监听中 · 按住测试"
+  case verified = "已收到全局热键"
+
+  public var connected: Bool { self == .listening || self == .verified }
+
+  init(ax: Bool, listen: Bool, secure: Bool, enabled: Bool) {
+    if !ax {
+      self = .accessibility
+    } else if !listen {
+      self = .input
+    } else if secure {
+      self = .secure
+    } else {
+      self = enabled ? .listening : .unavailable
+    }
+  }
+}
+
+// The local monitor may receive a delayed copy after Quartz has delivered the release.
+// Keep only the edge and monotonic time, never keyboard content.
+struct HotkeyDelivery {
+  private var last: (timestamp: UInt64, down: Bool)?
+  mutating func accept(timestamp: UInt64, down: Bool) -> Bool {
+    guard timestamp != 0 else { return true }
+    if let last, timestamp < last.timestamp || (timestamp == last.timestamp && down == last.down) {
+      return false
+    }
+    last = (timestamp, down)
+    return true
+  }
+}
+
+struct HotkeyBinding: Equatable {
+  let key: UInt16
+  let flags: NSEvent.ModifierFlags
+
+  // nil ignores unrelated edges. Both paths use Quartz key codes and NX device bits.
+  func edge(
+    _ type: CGEventType, _ code: UInt16, _ raw: CGEventFlags, fnState: Bool = false,
+    active: Bool = false
+  ) -> Bool? {
+    let modifiers = NSEvent.ModifierFlags(rawValue: UInt(raw.rawValue))
+    if flags.isEmpty {
+      if type == .keyDown { return active ? nil : false }
+      guard type == .flagsChanged, code == key else { return nil }
+      return HotkeyMonitor.modifierPressed(key: key, flags: modifiers, keyState: fnState)
+    }
+    let mods = modifiers.intersection([.command, .option, .control, .shift])
+    if type == .flagsChanged { return mods == flags ? nil : false }
+    guard code == key else { return nil }
+    return type == .keyDown && mods == flags
+  }
+}
+
 @MainActor public final class HotkeyMonitor {
   public static let keys: [UInt16: String] = [
     63: "Fn", 58: "左 ⌥", 61: "右 ⌥", 55: "左 ⌘", 54: "右 ⌘", 59: "左 ⌃", 62: "右 ⌃", 56: "左 ⇧",
@@ -49,68 +110,176 @@ public struct HoldGate {
       [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
   }
 
-  private var tokens = [Any](), gate = HoldGate(), timer: Task<Void, Never>?
+  private let log = Logger(subsystem: "app.speakey.mac", category: "Hotkey")
+  private var tap: CFMachPort?
+  private var source: CFRunLoopSource?
+  private var local: Any?
+  private var binding: HotkeyBinding?
+  private var action: (@MainActor (Bool) -> Void)?
+  private var feedback: (@MainActor (HotkeyStatus) -> Void)?
+  private var gate = HoldGate()
+  private var delivery = HotkeyDelivery()
+  private var localHold = false
+  private var timer: Task<Void, Never>?
+  public private(set) var status = HotkeyStatus.unavailable
   public init() {}
+
+  public nonisolated static var secureInput: Bool { IsSecureEventInputEnabled() }
+  private var live: Bool {
+    guard let tap, CFMachPortIsValid(tap) else { return false }
+    return CGEvent.tapIsEnabled(tap: tap)
+  }
+
   public func install(
-    key: UInt16, flags: NSEvent.ModifierFlags = [], action: @escaping @MainActor (Bool) -> Void
+    key: UInt16, flags: NSEvent.ModifierFlags = [],
+    feedback: @escaping @MainActor (HotkeyStatus) -> Void = { _ in },
+    action: @escaping @MainActor (Bool) -> Void
   ) -> Bool {
-    tokens.forEach { NSEvent.removeMonitor($0) }
-    tokens = []
+    stop()
+    self.action = action
+    self.feedback = feedback
+    binding = HotkeyBinding(key: key, flags: flags)
+    local = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) {
+      [weak self] event in
+      MainActor.assumeIsolated {
+        guard let self, let cg = event.cgEvent else { return }
+        self.consume(cg.type, cg, global: false)
+      }
+      return event
+    }
+    refresh()
+    return status.connected
+  }
+
+  public func refresh() {
+    let ax = AXIsProcessTrusted()
+    let listen = CGPreflightListenEventAccess()
+    let secure = Self.secureInput
+    let allowed = ax && listen && !secure
+    let reconnecting = !live
+    if !allowed || reconnecting {
+      if tap != nil { disconnect() }
+      if secure { release() }
+      if allowed, binding != nil { connect() }
+    }
+    let next = HotkeyStatus(ax: ax, listen: listen, secure: secure, enabled: live)
+    if status == .verified && next == .listening && !reconnecting { return }
+    if next != status {
+      log.info("ax=\(ax) listen=\(listen) secure=\(secure) enabled=\(self.live)")
+      status = next
+      feedback?(next)
+    }
+  }
+
+  public func applicationResignedActive() {
+    if localHold { release() }
+  }
+
+  private func connect() {
+    let events: [CGEventType] = [.flagsChanged, .keyDown, .keyUp]
+    let mask = events.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+    guard
+      let port = CGEvent.tapCreate(
+        tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+        eventsOfInterest: mask,
+        callback: { _, type, event, context in
+          if let context {
+            MainActor.assumeIsolated {
+              let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(context).takeUnretainedValue()
+              if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                monitor.recover()
+              } else {
+                monitor.consume(type, event, global: true)
+              }
+            }
+          }
+          return Unmanaged.passUnretained(event)
+        }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+      let loopSource = CFMachPortCreateRunLoopSource(nil, port, 0)
+    else {
+      log.error("tap creation failed")
+      return
+    }
+    tap = port
+    source = loopSource
+    CFRunLoopAddSource(CFRunLoopGetMain(), loopSource, .commonModes)
+    CGEvent.tapEnable(tap: port, enable: true)
+  }
+
+  private func recover() {
+    log.warning("tap disabled")
+    release()
+    if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+    status = .unavailable
+    feedback?(status)
+    refresh()
+  }
+
+  private func consume(_ type: CGEventType, _ event: CGEvent, global: Bool) {
+    guard let binding,
+      let code = UInt16(exactly: event.getIntegerValueField(.keyboardEventKeycode)),
+      let down = binding.edge(
+        type, code, event.flags,
+        fnState: code == 63 && CGEventSource.keyState(.combinedSessionState, key: 63),
+        active: gate.active)
+    else { return }
+    if global && down && !Self.secureInput && status != .verified {
+      status = .verified
+      feedback?(status)
+    }
+    if global && down { localHold = false }
+    guard delivery.accept(timestamp: event.timestamp, down: down) else { return }
+    if !down {
+      release()
+      return
+    }
+    guard timer == nil, !Self.secureInput,
+      type != .keyDown || event.getIntegerValueField(.keyboardEventAutorepeat) == 0
+    else { return }
+    log.info("press key=\(code) global=\(global)")
+    localHold = !global
+    gate.press(ProcessInfo.processInfo.systemUptime)
+    timer = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+      guard let self, !Task.isCancelled, self.gate.fire(ProcessInfo.processInfo.systemUptime) else {
+        return
+      }
+      self.log.info("hold")
+      self.action?(true)
+    }
+  }
+
+  private func release() {
+    guard timer != nil else { return }
     timer?.cancel()
     timer = nil
-    if gate.release() { action(false) }
-    let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .keyUp]
-    let handle: @MainActor (NSEvent) -> Void = { [weak self] event in
-      guard let self else { return }
-      let now = ProcessInfo.processInfo.systemUptime
-      let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-      let down: Bool
-      if flags.isEmpty {
-        // A change on the opposite side must neither start nor release our hold.
-        if event.type == .flagsChanged && event.keyCode == Self.sides[key]?.other { return }
-        if event.type == .flagsChanged && event.keyCode == key {
-          let state = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(key))
-          down =
-            Self.modifierPressed(key: key, flags: event.modifierFlags, keyState: state) ?? state
-        } else if event.type == .keyDown || event.type == .flagsChanged {
-          down = false
-        } else {
-          return
-        }
-      } else {
-        if event.type == .flagsChanged && mods == flags { return }
-        if event.type == .keyUp && event.keyCode != key { return }
-        down = event.type == .keyDown && event.keyCode == key && mods == flags
-      }
-      if down {
-        guard timer == nil else { return }
-        gate.press(now)
-        timer = Task {
-          try? await Task.sleep(for: .milliseconds(140))
-          if !Task.isCancelled && self.gate.fire(ProcessInfo.processInfo.systemUptime) {
-            action(true)
-          }
-        }
-      } else {
-        timer?.cancel()
-        timer = nil
-        if gate.release() { action(false) }
-      }
+    localHold = false
+    if gate.release() {
+      log.info("release")
+      action?(false)
+    } else {
+      log.info("short press")
     }
-    if let local = NSEvent.addLocalMonitorForEvents(
-      matching: mask,
-      handler: { event in
-        MainActor.assumeIsolated { handle(event) }
-        return event
-      })
-    {
-      tokens.append(local)
-    }
-    guard AXIsProcessTrusted(),
-      let global = NSEvent.addGlobalMonitorForEvents(
-        matching: mask, handler: { event in MainActor.assumeIsolated { handle(event) } })
-    else { return false }
-    tokens.append(global)
-    return true
   }
+
+  private func disconnect() {
+    if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+    if let tap { CFMachPortInvalidate(tap) }
+    source = nil
+    tap = nil
+    release()
+  }
+
+  public func stop() {
+    if let local { NSEvent.removeMonitor(local) }
+    local = nil
+    disconnect()
+    status = .unavailable
+    delivery = HotkeyDelivery()
+    binding = nil
+    action = nil
+    feedback = nil
+  }
+
+  isolated deinit { stop() }
 }

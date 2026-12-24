@@ -1,3 +1,18 @@
+import Foundation
+
+/// A late probe must never overwrite a newer result or describe a changed configuration.
+public struct ProbeTickets<Key: Hashable & Sendable>: Sendable {
+  private var current = [Key: UUID]()
+  public init() {}
+  public mutating func begin(_ key: Key) -> UUID {
+    let id = UUID()
+    current[key] = id
+    return id
+  }
+  public func isCurrent(_ id: UUID, for key: Key) -> Bool { current[key] == id }
+  public mutating func invalidate() { current.removeAll() }
+}
+
 public enum SpeechService: String, Codable, CaseIterable, Sendable {
   case seed = "Seed-ASR 2.0"
   case fun = "Fun-ASR"

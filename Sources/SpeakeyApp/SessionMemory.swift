@@ -148,8 +148,9 @@ extension Session {
       allowedIdentifiers: request.allowedIdentifiers)
   }
   func repolish(_ item: Record) {
-    guard let database else { return }
+    guard let database, repolishing.insert(item.id).inserted else { return }
     Task {
+      defer { repolishing.remove(item.id) }
       do {
         let pass = Pass1([], scope: item.scope).apply(item.pass1)
         let result = try await polish(pass, item.scope, words: item.fixes.map(\.word), force: true)

@@ -1,14 +1,14 @@
 # 快语 Speakey · 本地优先的 macOS 听写
 
-在编辑器里按住右 Option，说完松手即可落字。主控台的麦克风试说存入历史但不写入光标。菜单栏模拟试说只演示动画。云端识别需要保存所选服务凭据，未配置且开启接管时使用本机识别。全局使用需要系统辅助功能许可，首次录音需要麦克风许可。可从菜单栏重新打开主控台。
+在编辑器里按住右 Option，说完松手即可落字。主控台的麦克风试说存入历史但不写入光标。菜单栏模拟试说只演示动画。云端识别需要保存所选服务凭据，未配置且开启接管时使用本机识别。全局使用需要系统辅助功能和输入监控许可，首次录音需要麦克风许可。可从菜单栏重新打开主控台。
 
 ## M1–M3 运行链路
 
 Apple Silicon，macOS 15 起，Swift 6。使用系统同步原语、CoreAudio、AVFoundation、Security、AppKit 与 SwiftUI。SwiftPM 的 SpeakeyCore 库提供数据、协议、适配器与策略，SpeakeyApp 可执行目标持有 UI 会话。采用全局按住说话和光标写入，无需注册系统输入源。测试从 Tests/SpeakeyCoreTests 直接调用核心模块。
 
-1. HotkeyMonitor 同时监听本应用和全局事件，单修饰键按键码和事件左右设备位区分。缺少设备位时使用通用标志，Fn 兼用键态采样。未安装全局监听时，Session 每 1.2 秒静默检查辅助功能权限，获准后自动重装并停止轮询。仅点击设置入口才请求系统授权提示。按满 140 ms 才进入录音，松开取消或结束。组合键用键码及修饰掩码匹配，监视器不吞掉系统快捷键，应选择未占用组合。Session 在 MainActor 上串行接收开始和结束，拒绝重入，记录前台应用与目标焦点。默认代码应用走 CODE，聊天应用走 CHAT，其余走 DOCS。
-2. AudioCaptureEngine 使用 CoreAudio 支撑的 AVAudioEngine 输入 tap，按设备采样率请求约 1/90 秒的缓冲。系统可能合并缓冲。AVAudioConverter 转为单声道 16 kHz 有符号小端 Int16。每块做 16 个 Goertzel 频点估计。AudioLevelBus 单写多读，逐带原子发布，上升系数 0.86，下降 0.085，允许跨帧读取相邻样本。仅电平总线无锁，转换和流缓冲不承诺硬实时。PCM 经有界 AsyncThrowingStream 传出，积压超过 300 块报错。录音约 90 秒自动停止。可选 SystemAudioDucker 仅处理支持主音量的设备，用户中途改音量时不覆盖。
-3. ASRRouter 选择一个主引擎。WebSocket 建立和初始化限时 10 秒，收发并行，每 3200 字节一帧，尾块独立发送，结束后等最终结果最多 12 秒。界面消费最终稿。测速以 200 ms 静音测整次请求，空文本也算连通，不代表首字时间或识别质量。断网启用接管时由独立录音读取方交付本地回放，跳过联网润色。
+1. 应用启动时安装 HotkeyMonitor，以主 RunLoop 的只读 CGSession event tap 监听全局，本应用事件独立兜底，按事件时间戳和按下/松开状态去重，单修饰键按键码和事件左右设备位区分。缺少设备位时使用通用标志，Fn 兼用键态采样。Session 每 1.2 秒静默检查辅助功能、输入监控、安全输入与端口状态，唤醒重建连接。端口启用与实际收到目标键分开显示。仅点击设置入口才请求系统授权提示。按满 140 ms 才进入录音，松开取消或结束。组合键用键码及修饰掩码匹配，监视器不吞掉系统快捷键，应选择未占用组合。Session 在 MainActor 上串行接收开始和结束，拒绝重入，记录前台应用与目标焦点。默认代码应用走 CODE，聊天应用走 CHAT，其余走 DOCS。
+2. AudioCaptureEngine 使用 CoreAudio 支撑的 AVAudioEngine 输入 tap，每次听写重建引擎，设备配置改变时结束本次流并提示重试。按设备采样率请求约 1/90 秒的缓冲。系统可能合并缓冲。AVAudioConverter 转为单声道 16 kHz 有符号小端 Int16。每块做 16 个 Goertzel 频点估计。AudioLevelBus 单写多读，逐带原子发布，上升系数 0.86，下降 0.085，允许跨帧读取相邻样本。仅电平总线无锁，转换和流缓冲不承诺硬实时。PCM 经有界 AsyncThrowingStream 传出，积压超过 300 块报错。录音约 90 秒自动停止。可选 SystemAudioDucker 仅处理支持主音量的设备，用户中途改音量时不覆盖。
+3. ASRRouter 选择一个主引擎。WebSocket 建立和初始化限时 10 秒，单次发送也限时 10 秒，收发并行，每 3200 字节一帧，尾块独立发送，结束后等最终结果最多 12 秒。界面消费最终稿。测速以 200 ms 静音测整次请求，空文本也算连通，不代表首字时间或识别质量。断网启用接管时由独立录音读取方交付本地回放，跳过联网润色。
 4. 已确认的全局和对应场景映射先在本地替换。按记录统计词条命中，候选不生效。润色默认关闭，首次保存可用配置且主用为空时自动开启。开启时无口癖、自我修正、列表线索、拼音歧义且字符数不超过阈值的句子跳过润色，手动重润色强制请求。LLMCorrectionClient 经短超时请求主模型，失败才请求显式备选一次，取消不转发。双失败保留本机纠偏结果并提示。历史、词条和画像存于本机 SQLite。空库显示零值与引导，无内置词条和历史。
 5. Speakey 内未聚焦编辑框时，热键试说将结果保留在剪贴板，手动点击试说不复制。TextInjector 要求辅助功能权限，拒绝排除应用和可识别的密码框，注入前复核前台 PID、应用标识及当前焦点。允许渲染子进程提供焦点，仅同 PID 启用被动学习。焦点仍相同时优先设置 AXSelectedText。直接写入失败、同应用焦点变化或无焦点信息时，复制所有可读剪贴板项目和类型，模拟 Command-V，350 ms 后仅在 changeCount 未变时还原。无法取得完整快照时拒绝覆盖。前台应用切换时取消写入，保留历史供复制。无焦点信息时无法验证隐藏的安全输入框。目标应用实际接收、异步粘贴和延迟数据提供者仍需逐应用验收。
 6. 非激活 FloatingHUDPanel 不主动抢焦点。TimelineView 按最高 120 Hz 请求 Canvas 重绘，实际取决于系统显示调度。气泡依次呈现速度线与弹出、16 路声能柱和峰值、半调网点扫描、手绘对勾与收起，离线分支用 LOCAL 和引擎名称区分。自动学习提示停留 2.5 秒。主控台、进度条和面板共享 SpeakeyTheme。默认黑白漫画暗墨，另有五套纸面主题。外观切换位于左下热键卡上方，右上留白。词库内容宽度达到 560 pt 后呈双栏。
@@ -17,7 +17,7 @@ Apple Silicon，macOS 15 起，Swift 6。使用系统同步原语、CoreAudio、
 
 - 火山 Seed-ASR 2.0 的听写和测速共用 bigmodel_async WebSocket。火山专用临时 URLSession 设置 `connectionProxyDictionary = [:]` 请求直连，其他服务沿用原网络设置。
   - 优先读取本机凭据文件中的 `seed.apikey`，仅发送 `X-Api-Key` 作为凭据。缺失或全空白时才读取 `seed.id` 和 `seed.token`，分别发送 `X-Api-App-Key` 和 `X-Api-Access-Key`。双字段不全报凭据错误，凭据文件读取错误直接上抛，服务拒绝后不自动换凭据重试。
-  - 两种模式均发送 `X-Api-Resource-Id: volc.seedasr.sauc.duration` 和每次请求新生成的 `X-Api-Connect-Id`、`X-Api-Request-Id`。首包请求携带 corpus.context 热词 JSON 字符串，接收支持 gzip 与非压缩帧。实际资源权限和服务端行为需用对应账户联调。
+  - 两种模式均发送 `X-Api-Sequence: -1`、`X-Api-Resource-Id: volc.seedasr.sauc.duration` 和每次请求新生成的 `X-Api-Connect-Id`、`X-Api-Request-Id`。首包请求携带 corpus.context 热词 JSON 字符串，接收支持 gzip 与非压缩帧。实际资源权限和服务端行为需用对应账户联调。
 - 阿里云通义共用 API Key，支持经典域名或北京工作空间。Fun-ASR 通过 run-task、二进制 PCM、finish-task 传输，预编译词表由用户提供 vocabulary_id，动态词表走 input.context 的 user/input_text，最长 400 字。Qwen-ASR 使用 session.update、Base64 append、commit 和 session.finish，错词映射在本机生效。参考 [Fun 客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events) 和 [Qwen 客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)。
 - 预设只是可编辑起点，模型和接入点可用性取决于供应商。Base URL 需包含版本路径，不含查询参数或身份信息。按协议追加 chat/completions 或 messages；仅回环地址允许 HTTP，禁跟随重定向。探测发送固定短句，可能产生供应商费用。
 - `KeychainStore` 保留原有接口，按 account 在 `~/Library/Application Support/Speakey/credentials.json` 存储明文凭据。目录 `0700`，文件 `0600`，同一用户进程仍可读取。拒绝目录或文件软链，进程内串行读改写，同目录独占创建临时文件，写入排序 JSON 后执行 fsync 和原子替换。自定义 service 使用隔离的临时目录。凭据不进入日志、SQLite、UserDefaults 或 Git。不访问旧钥匙串，升级后需要重新填写。中转站更换地址需重新保存。UserDefaults 存非密钥偏好。麦克风数据和动态词表交给所选 ASR，听写文本和内存语境仅在需要润色时交给已选主备模型，未接入遥测。不要在地址或模型名中嵌入秘密。更换签名身份后可能需要重新授权辅助功能。

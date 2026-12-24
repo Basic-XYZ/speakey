@@ -22,12 +22,19 @@ private final class PCMStream: @unchecked Sendable {
     self.sink = sink
   }
   func accept(_ buffer: AVAudioPCMBuffer) {
+    guard buffer.format == converter.inputFormat else {
+      sink.finish(throwing: CaptureError.inputChanged)
+      return
+    }
     guard
       let pcm = AVAudioPCMBuffer(
         pcmFormat: output,
         frameCapacity: AVAudioFrameCount(
           ceil(Double(buffer.frameLength) * 16000 / buffer.format.sampleRate)) + 32)
-    else { return }
+    else {
+      sink.finish(throwing: CaptureError.inputChanged)
+      return
+    }
     var supplied = false
     var error: NSError?
     converter.convert(to: pcm, error: &error) { _, state in
@@ -65,23 +72,52 @@ private final class PCMStream: @unchecked Sendable {
     }
   }
 }
+public enum MicrophoneStart {
+  case start, retry, released
+  public static func afterAuthorization(requested: Bool, inject: Bool, held: Bool) -> Self {
+    guard inject else { return .start }
+    if requested { return .retry }
+    return held ? .start : .released
+  }
+}
+
+private enum CaptureError: LocalizedError {
+  case inputChanged
+  var errorDescription: String? { "麦克风不可用或已切换，请检查输入设备后重试" }
+}
+
 @MainActor public final class AudioCaptureEngine {
-  private let engine = AVAudioEngine()
+  private var engine: AVAudioEngine?
+  private var configurationObserver: NSObjectProtocol?
+  nonisolated static func validInput(rate: Double, channels: UInt32) -> Bool {
+    (8000...384000).contains(rate) && channels > 0
+  }
   private var sink: AsyncThrowingStream<Data, Error>.Continuation?
   public let bus = AudioLevelBus()
   public init() {}
   public func start() throws -> AsyncThrowingStream<Data, Error> {
+    guard sink == nil else { throw URLError(.resourceUnavailable) }
+    let engine = AVAudioEngine()
     let node = engine.inputNode
     let format = node.outputFormat(forBus: 0)
-    guard sink == nil, format.sampleRate > 0, format.channelCount > 0 else {
-      throw URLError(.resourceUnavailable)
+    let hardware = node.inputFormat(forBus: 0)
+    guard Self.validInput(rate: format.sampleRate, channels: format.channelCount),
+      Self.validInput(rate: hardware.sampleRate, channels: hardware.channelCount)
+    else {
+      throw CaptureError.inputChanged
     }
     let (stream, end) = AsyncThrowingStream<Data, Error>.makeStream(
       bufferingPolicy: .bufferingOldest(300))
     let pipe = try PCMStream(format, bus, end)
+    self.engine = engine
     sink = end
-    node.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 90), format: format)
-    { @Sendable buffer, _ in pipe.accept(buffer) }
+    // Only signal this stream. Core Audio may deliver the notification on its own thread.
+    configurationObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+    ) { @Sendable _ in end.finish(throwing: CaptureError.inputChanged) }
+    node.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 90), format: nil) {
+      @Sendable buffer, _ in pipe.accept(buffer)
+    }
     do { try engine.start() } catch {
       stop()
       throw error
@@ -89,10 +125,15 @@ private final class PCMStream: @unchecked Sendable {
     return stream
   }
   public func stop() {
-    guard let sink else { return }
+    guard let sink, let engine else { return }
+    if let configurationObserver {
+      NotificationCenter.default.removeObserver(configurationObserver)
+    }
+    configurationObserver = nil
     engine.stop()
     engine.inputNode.removeTap(onBus: 0)
     sink.finish()
     self.sink = nil
+    self.engine = nil
   }
 }

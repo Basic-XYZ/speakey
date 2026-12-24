@@ -273,7 +273,7 @@ struct HistoryRow: View {
             s.notice = "已复制"
           }
           Button("对比") { diff.toggle() }
-          Button("重润色") { s.repolish(item) }
+          Button("重润色") { s.repolish(item) }.disabled(s.repolishing.contains(item.id))
           Button("错词入库") {
             let pair = item.fixes.first(where: { fix in
               !s.terms.contains(where: { $0.id == fix.id })

@@ -35,7 +35,7 @@ struct Home: View {
     Label(s.prefs.service.rawValue, systemImage: "waveform").chip(p)
     let model = s.prefs.models.first { $0.id == s.prefs.main }?.model
     Label(s.prefs.polishing ? model ?? s.prefs.main : "润色已关闭", systemImage: "sparkles").chip(p)
-    Label(s.prefs.keyName + (s.global ? " · 全局已就绪" : " · 仅应用内"), systemImage: "keyboard").chip(p)
+    Label(s.prefs.keyName + (s.global ? " · 全局监听中" : " · 全局暂停"), systemImage: "keyboard").chip(p)
   }
   var checkIn: String {
     if stats.checkedInToday { return "✓ 今日已打卡 · 连续 \(stats.streakDays) 天" }

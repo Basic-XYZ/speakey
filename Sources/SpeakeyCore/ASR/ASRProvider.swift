@@ -20,7 +20,7 @@ public enum SpeechError: LocalizedError {
     case .credentials: "请先在引擎页配置凭据"
     case .offline: "端侧识别不可用，请检查语音识别权限和本机中文语音资源"
     case .silence: "没有识别到语音"
-    case .denied: "请允许麦克风访问"
+    case .denied: "请在系统设置 → 隐私与安全性 → 麦克风中允许 Speakey"
     }
   }
 }
@@ -35,6 +35,25 @@ protocol StreamingProvider: ASRProvider {
   func finish(_ socket: Socket) async throws
   func receive(_ socket: Socket) async throws -> String
 }
+// Cancel the underlying socket before waiting for a blocked send to leave its task group.
+func streamingDeadline(
+  _ limit: Duration, cancel: @escaping @Sendable () -> Void = {},
+  operation: @escaping @Sendable () async throws -> Void
+) async throws {
+  try await withThrowingTaskGroup(of: Void.self) { group in
+    group.addTask { try await operation() }
+    group.addTask {
+      try await Task.sleep(for: limit)
+      throw URLError(.timedOut)
+    }
+    defer { group.cancelAll() }
+    do { _ = try await group.next() } catch {
+      cancel()
+      throw error
+    }
+  }
+}
+
 extension StreamingProvider {
   static var socketSession: URLSession { .shared }
 
@@ -42,22 +61,9 @@ extension StreamingProvider {
     let socket = Self.socketSession.webSocketTask(with: try request())
     socket.resume()
     defer { socket.cancel(with: .normalClosure, reason: nil) }
-    return try await withThrowingTaskGroup(of: String?.self) { group in
-      group.addTask {
-        try await Task.sleep(for: .seconds(10))
-        // Cancel in defer only after the timeout wins, so a socket cancellation cannot mask it.
-        throw URLError(.timedOut)
-      }
-      group.addTask {
-        try await begin(socket)
-        return nil
-      }
-      defer {
-        group.cancelAll()
-        socket.cancel()
-      }
-      _ = try await group.next()
-      group.cancelAll()
+    let cancel: @Sendable () -> Void = { socket.cancel() }
+    return try await withTaskCancellationHandler {
+      try await streamingDeadline(.seconds(10), cancel: cancel) { try await begin(socket) }
       return try await withThrowingTaskGroup(of: String?.self) { tasks in
         defer {
           tasks.cancelAll()
@@ -70,12 +76,18 @@ extension StreamingProvider {
             try Task.checkCancellation()
             buffer.append(chunk)
             while buffer.count >= 3200 {
-              try await send(socket, Data(buffer.prefix(3200)))
+              let frame = Data(buffer.prefix(3200))
+              try await streamingDeadline(.seconds(10), cancel: cancel) {
+                try await send(socket, frame)
+              }
               buffer.removeFirst(3200)
             }
           }
-          if !buffer.isEmpty { try await send(socket, buffer) }
-          try await finish(socket)
+          let tail = buffer
+          try await streamingDeadline(.seconds(10), cancel: cancel) {
+            if !tail.isEmpty { try await send(socket, tail) }
+            try await finish(socket)
+          }
           try await Task.sleep(for: .seconds(12))
           throw URLError(.timedOut)
         }
@@ -84,6 +96,8 @@ extension StreamingProvider {
         }
         return result
       }
+    } onCancel: {
+      cancel()
     }
   }
 }

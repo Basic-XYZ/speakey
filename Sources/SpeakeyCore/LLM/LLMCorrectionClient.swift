@@ -58,6 +58,7 @@ public struct LLMCorrectionClient: Sendable {
   {
     try Task.checkCancellation()
     let response = try await transport(request(text, config, style))
+    try Task.checkCancellation()
     let root = try object(response)
     let choice = (root["choices"] as? [JSON])?.first
     let message = choice?["message"] as? JSON
@@ -75,6 +76,7 @@ public struct LLMCorrectionClient: Sendable {
     _ text: String, primary: LLMProviderConfig, fallback: LLMProviderConfig? = nil,
     style: String = "", threshold: Int = 25
   ) async throws -> String {
+    try Task.checkCancellation()
     if Self.bypass(text, threshold: threshold) { return text }
     do { return try await run(text, primary, style) } catch {
       guard !Task.isCancelled, !(error is CancellationError),

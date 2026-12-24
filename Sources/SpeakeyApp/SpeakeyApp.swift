@@ -6,20 +6,24 @@ import SwiftUI
   @State var session: Session
   init() {
     AppLaunchGuard.enter()
-    _session = State(initialValue: Session())
+    let shared = Session()
+    shared.install()
+    _session = State(initialValue: shared)
   }
   @Environment(\.openWindow) var openWindow
   var body: some Scene {
     Window("快语 Speakey", id: "console") {
       MainConsoleView(s: session).onAppear {
-        session.install()
         let open = openWindow
         delegate.reopen = { open(id: "console") }
         session.revealConsole = delegate.reopen
       }
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-      ) { _ in if session.idle { session.install() } }
+      ) { _ in session.monitor.refresh() }
+      .onReceive(
+        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+      ) { _ in session.monitor.applicationResignedActive() }
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
       ) { _ in

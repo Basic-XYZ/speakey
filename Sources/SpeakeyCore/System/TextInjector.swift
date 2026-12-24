@@ -3,9 +3,9 @@ import AppKit
 @MainActor public struct TextInjector {
   enum Route { case blocked, direct, paste }
   nonisolated static func route(
-    bundleID: String, deny: Set<String>, safeFocus: Bool?, sameFocus: Bool
+    bundleID: String, deny: Set<String>, safeFocus: Bool?, sameFocus: Bool, secureInput: Bool = false
   ) -> Route {
-    guard !Privacy.blocked(bundleID, deny: deny), safeFocus != false else { return .blocked }
+    guard !secureInput, !Privacy.blocked(bundleID, deny: deny), safeFocus != false else { return .blocked }
     return safeFocus == true && sameFocus ? .direct : .paste
   }
 
@@ -15,7 +15,7 @@ import AppKit
   public let pid: pid_t
   private let selection: CFRange?
   private func stillFocused() -> Bool {
-    guard let focus, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+    guard !HotkeyMonitor.secureInput, let focus, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
       let current = Self.focused(), CFEqual(current, focus)
     else { return false }
     return Accessibility.safe(current)
@@ -56,13 +56,17 @@ import AppKit
     return nil
   }
   private static func focused() -> AXUIElement? {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.1)
     var item: CFTypeRef?
     guard
       AXUIElementCopyAttributeValue(
-        AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &item) == .success,
+        system, kAXFocusedUIElementAttribute as CFString, &item) == .success,
       let item, CFGetTypeID(item) == AXUIElementGetTypeID()
     else { return nil }
-    return (item as! AXUIElement)
+    let focus = item as! AXUIElement
+    AXUIElementSetMessagingTimeout(focus, 0.1)
+    return focus
   }
   // The native field editor also works before accessibility permission is granted.
   public static func hasEditableFocusInCurrentApp() -> Bool {
@@ -88,7 +92,7 @@ import AppKit
     let element = Self.focused()
     guard
       Self.route(
-        bundleID: id, deny: deny, safeFocus: element.map(Accessibility.safe), sameFocus: false)
+        bundleID: id, deny: deny, safeFocus: element.map(Accessibility.safe), sameFocus: false, secureInput: HotkeyMonitor.secureInput)
         != .blocked
     else { return nil }
     pid = app.processIdentifier
@@ -106,7 +110,7 @@ import AppKit
     let current = Self.focused()
     let same = if let focus, let current { CFEqual(current, focus) } else { false }
     let route = Self.route(
-      bundleID: bundleID, deny: deny, safeFocus: current.map(Accessibility.safe), sameFocus: same)
+      bundleID: bundleID, deny: deny, safeFocus: current.map(Accessibility.safe), sameFocus: same, secureInput: HotkeyMonitor.secureInput)
     guard route != .blocked else { throw CocoaError(.userCancelled) }
     return route
   }

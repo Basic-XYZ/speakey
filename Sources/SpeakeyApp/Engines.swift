@@ -247,19 +247,23 @@ private struct ModelEditor: View {
       HStack {
         Text("编辑 · " + config.id).bold()
         Spacer()
-        if let ms = s.llmTime[config.id] { Text("\(ms) ms") }
+        if saved, let ms = s.llmTime[config.id] { Text("\(ms) ms") }
         Button("设为使用中") { s.prefs.selectMain(config.id) }.chip(p)
           .disabled(!saved || (s.prefs.polishing && s.prefs.main == config.id))
         Button("设为备选") { s.prefs.backup = config.id }.chip(p).disabled(
           !saved || config.id == s.prefs.main)
         Button("测速") {
           let target = config
+          let ticket = s.llmTickets.begin(target.id)
           Task {
             do {
-              s.llmTime[target.id] = try await LLMCorrectionClient().probe(target)
+              let time = try await LLMCorrectionClient().probe(target)
+              guard s.llmTickets.isCurrent(ticket, for: target.id) else { return }
+              if s.prefs.models.contains(target) { s.llmTime[target.id] = time }
               s.notice = "已连接 · " + target.id
               if target.id == "Ollama" { s.ollamaModels.insert(target.model) }
             } catch {
+              guard s.llmTickets.isCurrent(ticket, for: target.id) else { return }
               s.llmTime[target.id] = nil
               s.notice = error.localizedDescription
             }
@@ -310,6 +314,7 @@ private struct ModelEditor: View {
       }
       let activate = ready && s.prefs.main.isEmpty
       s.prefs.saved(config, configured: ready)
+      s.llmTickets.invalidate()
       s.llmTime[config.id] = nil
       s.notice =
         activate
@@ -329,6 +334,8 @@ private struct SecretField: View {
         do {
           try s.keys.set(account, secret.trimmingCharacters(in: .whitespacesAndNewlines))
           s.credentialRevision += 1
+          s.asrTickets.invalidate()
+          s.asrTime = [:]
           s.configured.insert(account)
           secret = ""
           s.notice = label + " 已保存"

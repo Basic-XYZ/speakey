@@ -188,3 +188,17 @@ private let fetch: OfflineModelManager.Fetch = { _, target, tick in
   #expect(local.preferred == .senseVoice)
   #expect(try await local.transcribe(input(bytes)) == "recovered")
 }
+
+@Test func restoredModelCannotKeepStaleVerification() async throws {
+  let folder = root()
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let manager = OfflineModelManager(root: folder, files: [fixture], fetch: fetch)
+  try await manager.download()
+  let meta = try #require(await manager.installed)
+  try Data("bad".utf8).write(to: meta.directory.appending(path: fixture.name))
+  await #expect(throws: ModelError.checksum) { try await manager.restore() }
+  #expect(await manager.installed == nil)
+  try FileManager.default.removeItem(at: meta.directory)
+  try await manager.restore()
+  #expect(await manager.state == .absent)
+}
