@@ -120,3 +120,34 @@ import Testing
     "500 iterations, 1001 terms | cache", t.duration(to: middle), "pass1",
     middle.duration(to: finish), "hotwords", finish.duration(to: done))
 }
+
+@Test func codeWhitelist() {
+  let original = "用 swift ui 读 key chain 和 api"
+  let request = CorrectionRequest(
+    pass: Pass1([], scope: .CODE).apply(original),
+    snapshot: .init(bundleID: "editor", identifiers: ["SwiftUI"]), style: nil, words: ["Keychain"])
+  let fixed = "用 SwiftUI 读 Keychain 和 API"
+  #expect(
+    FaithfulnessGuard.checked(
+      fixed, against: original, preserveCode: true, allowedIdentifiers: request.allowedIdentifiers)
+      == fixed)
+  #expect(FaithfulnessGuard.checked("API", against: "api", preserveCode: true) == "API")
+  #expect(FaithfulnessGuard.checked(fixed, against: original, preserveCode: true) == original)
+}
+@Test func codeWhitelistCannotInventOrRemove() {
+  let original = "用 swift ui 和 API 读 `foo` v1.2 42 https://a.cn"
+  let valid = original.replacingOccurrences(of: "swift ui", with: "SwiftUI")
+  for altered in [
+    valid + " Keychain", valid + " Nope", valid.replacingOccurrences(of: "API", with: ""),
+    valid.replacingOccurrences(of: "API", with: "Keychain"),
+    valid.replacingOccurrences(of: "foo", with: "Foo"),
+    valid.replacingOccurrences(of: "1.2", with: "1.3"),
+    valid.replacingOccurrences(of: "42", with: "43"),
+    valid.replacingOccurrences(of: "a.cn", with: "b.cn"),
+  ] {
+    #expect(
+      FaithfulnessGuard.checked(
+        altered, against: original, preserveCode: true, allowedIdentifiers: ["SwiftUI", "Keychain"])
+        == original)
+  }
+}

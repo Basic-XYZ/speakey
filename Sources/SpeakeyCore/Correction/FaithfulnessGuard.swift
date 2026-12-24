@@ -9,7 +9,32 @@ enum Patterns {
   }
 }
 public enum FaithfulnessGuard {
-  public static func checked(_ result: String, against original: String, preserveCode: Bool = false)
+  private static func aligned(_ source: String, _ target: String, _ allowed: Set<String>) -> Bool {
+    let pattern = #"[A-Za-z_][A-Za-z_0-9]*"#
+    let input = Patterns.matches(pattern, source)
+    let output = Patterns.matches(pattern, target)
+    let whitelist = Set(allowed.map { $0.lowercased() })
+    var cursor = 0
+    for word in output {
+      guard cursor < input.count else { return false }
+      var joined = input[cursor].lowercased()
+      cursor += 1
+      let normalized = word.lowercased()
+      if joined == normalized { continue }
+      guard whitelist.contains(normalized) else { return false }
+      // Each output must consume the exact original spelling, in order.
+      while cursor < input.count && normalized.hasPrefix(joined) && joined != normalized {
+        joined += input[cursor].lowercased()
+        cursor += 1
+      }
+      guard joined == normalized else { return false }
+    }
+    return cursor == input.count
+  }
+  public static func checked(
+    _ result: String, against original: String, preserveCode: Bool = false,
+    allowedIdentifiers: Set<String> = []
+  )
     -> String
   {
     let value = result.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,10 +50,7 @@ public enum FaithfulnessGuard {
       return original
     }
     if preserveCode {
-      let tokens = #"[A-Za-z_][A-Za-z_0-9]*"#
-      guard Patterns.matches(tokens, original) == Patterns.matches(tokens, value) else {
-        return original
-      }
+      guard aligned(original, value, allowedIdentifiers) else { return original }
     }
     return value
   }
@@ -46,6 +68,14 @@ public struct CorrectionRequest: Encodable, Sendable {
       (pass.fixes.map { $0.source + " → " + $0.word } + ranked + words).filter {
         seen.insert($0).inserted
       }.prefix(12))
+  }
+  public var allowedIdentifiers: Set<String> {
+    var values = vocabulary.map { $0.components(separatedBy: " → ").last ?? $0 }
+    if let referenceOnly {
+      values += referenceOnly.identifiers + referenceOnly.messages
+      values += [referenceOnly.windowTitle, referenceOnly.nearby, referenceOnly.clipboard ?? ""]
+    }
+    return Set(values.flatMap { Patterns.matches(#"[A-Za-z_][A-Za-z_0-9]*"#, $0) })
   }
   public func encoded() throws -> String {
     String(decoding: try JSONEncoder().encode(self), as: UTF8.self)

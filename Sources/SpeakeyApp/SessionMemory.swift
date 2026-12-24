@@ -120,7 +120,8 @@ extension Session {
       style: CorrectionRequest.instruction, threshold: 0)
     if style?.omitTrailingPeriod == true && result.last == "。" { result.removeLast() }
     return FaithfulnessGuard.checked(
-      result, against: pass.text, preserveCode: style?.preserveCodeTokens ?? false)
+      result, against: pass.text, preserveCode: style?.preserveCodeTokens ?? false,
+      allowedIdentifiers: request.allowedIdentifiers)
   }
   func repolish(_ item: Record) {
     guard let database else { return }
