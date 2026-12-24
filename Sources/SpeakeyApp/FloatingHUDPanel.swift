@@ -69,11 +69,9 @@ struct AutoLearnToastView: View {
   var body: some View {
     HStack {
       Image(systemName: "sparkles")
-      Text("已学习 · " + term.word)
-      Button("撤销") {
-        session.terms.removeAll { $0.id == term.id }
-        session.learned = nil
-      }.foregroundStyle(session.palette.accent)
+      Text((session.demo ? "示例 · " : "学到新词 · ") + term.word).lineLimit(1)
+      Button("确认") { session.resolve(term, confirm: true) }.foregroundStyle(session.palette.accent)
+      Button("撤销") { session.resolve(term, confirm: false) }.foregroundStyle(session.palette.accent)
     }
     .padding(12).background(session.palette.raised, in: Capsule())
   }
@@ -96,9 +94,14 @@ struct Island: View {
           AcousticMatrixView(bus: session.capture.bus, phase: mode, demo: session.demo, color: tint)
             .frame(width: 120)
           Text(mode.rawValue).font(.caption).foregroundStyle(p.sub)
-        }.padding(.horizontal, 18).padding(.vertical, 8).background(p.side, in: Capsule()).overlay(
-          Capsule().strokeBorder(p.line)
-        ).compositingGroup().shadow(color: .black.opacity(0.24), radius: 6, y: 3)
+        }.padding(.horizontal, 20).padding(.vertical, 10).background {
+          Canvas { context, size in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2)
+            let outline = Path(roundedRect: rect, cornerRadius: rect.height / 2)
+            context.fill(outline, with: .color(p.side))
+            context.stroke(outline, with: .color(p.line), lineWidth: 1)
+          }.shadow(color: .black.opacity(0.24), radius: 6, y: 3)
+        }
         if mode == .polishing || mode == .offline {
           Text(mode == .offline ? "网络已断开 · 本地模型未安装" : "正在按语境整理表达").font(.caption).padding(7)
             .background(p.card, in: Capsule())

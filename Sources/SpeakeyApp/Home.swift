@@ -6,7 +6,7 @@ struct Home: View {
   var p: Palette { s.palette }
   var body: some View {
     let example = s.history.isEmpty
-    let stats = Statistics(s.history)
+    let stats = s.statistics
     let days = example ? [540, 940, 760, 1610, 990, 1260, 1842] : stats.daily
     let speed = example ? 132 : stats.wpm
     let familiarity = min(100, s.terms.filter { !$0.pending }.count * 2)
@@ -51,7 +51,7 @@ struct Home: View {
     HStack {
       Text("输入效率").font(.headline)
       Spacer()
-      Text(example ? "示例数据" : "本次会话").font(.caption).foregroundStyle(p.sub)
+      Text(example ? "示例数据" : "近 7 日本地记录").font(.caption).foregroundStyle(p.sub)
     }
     HStack(spacing: 12) {
       metric("今日字数", String(days.last!), String(format: "%.1f × 打字速度", Double(speed) / 40))
@@ -95,7 +95,7 @@ struct Home: View {
       systemImage: "antenna.radiowaves.left.and.right"
     ).chip(p)
     Label(s.prefs.main.isEmpty ? "润色已关闭" : s.prefs.main, systemImage: "sparkles").chip(p)
-    Label("上下文 · 会话内存", systemImage: "memorychip").chip(p)
+    Label("上下文 · 仅内存", systemImage: "memorychip").chip(p)
   }
   func metric(_ name: String, _ value: String, _ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {

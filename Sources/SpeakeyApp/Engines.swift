@@ -6,6 +6,7 @@ struct Engines: View {
   @State var selected = 0
   var p: Palette { s.palette }
   var body: some View {
+    PrivacyView(s: s)
     Text("语音识别").font(.headline)
     Text("试说时音频会发送到主用服务。测速发送静音片段，显示完整往返耗时。").font(.caption).foregroundStyle(p.sub)
     ForEach([SpeechService.seed, .fun], id: \.self) { family in

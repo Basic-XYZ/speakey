@@ -2,48 +2,53 @@
 
 在编辑器里按住右 Option，说完松手即可落字。主控台的麦克风试说只显示结果，模拟试说完全在本机运行。打开设置选定语音服务并保存自己的凭据后才能真实识别。全局使用需要系统辅助功能许可，首次录音需要麦克风许可。可从菜单栏重新打开主控台。
 
-## M1 运行边界
+## M2 运行边界
 
 Apple Silicon，macOS 15 起，Swift 6。使用系统同步原语、CoreAudio、AVFoundation、Security、AppKit 与 SwiftUI。SwiftPM 的 SpeakeyCore 库提供数据、协议、适配器与策略，SpeakeyApp 可执行目标持有 UI 会话。采用全局按住说话和光标写入，无需注册系统输入源。测试从 Tests/SpeakeyCoreTests 直接调用核心模块。
 
 1. HotkeyMonitor 同时监听本应用和全局事件，用硬件键码区分左右修饰键。按满 140 ms 才进入录音，松开取消或结束。组合键用键码及修饰掩码匹配，监视器不吞掉系统快捷键，应选择未占用组合。Session 在 MainActor 上串行接收开始和结束，拒绝重入，记录前台应用与目标焦点。默认代码应用走 CODE，聊天应用走 CHAT，其余走 DOCS。
 2. AudioCaptureEngine 使用 CoreAudio 支撑的 AVAudioEngine 输入 tap，按设备采样率请求约 1/90 秒的缓冲。系统可能合并缓冲。AVAudioConverter 转为单声道 16 kHz 有符号小端 Int16。每块做 16 个 Goertzel 频点估计。AudioLevelBus 单写多读，逐带原子发布，上升系数 0.86，下降 0.085，允许跨帧读取相邻样本。仅电平总线无锁，转换和流缓冲不承诺硬实时。PCM 经有界 AsyncThrowingStream 传出，积压超过 300 块报错。录音约 90 秒自动停止。可选 SystemAudioDucker 仅处理支持主音量的设备，用户中途改音量时不覆盖。
-3. ASRRouter 选择一个主引擎。WebSocket 建立和初始化限时 10 秒，收发并行，每 3200 字节一帧，尾块独立发送，结束后等最终结果最多 12 秒。界面消费最终稿。测速以 200 ms 静音测整次请求，空文本也算连通，不代表首字时间或识别质量。断网启用接管时转向 OfflineASRPlaceholder，M1 明示不可用，不产生伪造文本。
-4. 已确认的全局和对应场景映射先在本地替换。按记录统计词条命中，候选不生效。润色默认关闭。开启时无口癖且字符数不超过阈值的句子跳过网络，手动重润色强制请求。LLMCorrectionClient 经短超时请求主模型，失败才请求显式备选一次，取消不转发。双失败保留本机纠偏结果并提示。历史和词条只驻留本次进程，退出即清空。空状态展示示例，模拟学习仅产生可撤销的候选。统计基于会话记录，按 5 字符折算 1 个标准词，节省时间按打字 40 WPM 估算，熟悉度按每个已确认词条 2% 封顶。
+3. ASRRouter 选择一个主引擎。WebSocket 建立和初始化限时 10 秒，收发并行，每 3200 字节一帧，尾块独立发送，结束后等最终结果最多 12 秒。界面消费最终稿。测速以 200 ms 静音测整次请求，空文本也算连通，不代表首字时间或识别质量。断网启用接管时转向 OfflineASRPlaceholder，M2 明示不可用，不产生伪造文本。
+4. 已确认的全局和对应场景映射先在本地替换。按记录统计词条命中，候选不生效。润色默认关闭。开启时无口癖、自我修正、列表线索、拼音歧义且字符数不超过阈值的句子跳过润色，手动重润色强制请求。LLMCorrectionClient 经短超时请求主模型，失败才请求显式备选一次，取消不转发。双失败保留本机纠偏结果并提示。历史、词条和画像存于本机 SQLite。空状态展示示例，模拟学习不入库。统计基于本地最近 7 日全部记录，按 5 字符折算 1 个标准词，节省时间按打字 40 WPM 估算，熟悉度按每个已确认词条 2% 封顶。
 5. TextInjector 复核目标焦点，拒绝已识别的安全文本框。优先设置 AXSelectedText；不支持时复制所有可读剪贴板项目和类型，模拟 Command-V，350 ms 后仅在 changeCount 未变时还原。无法取得完整快照时拒绝覆盖。焦点变化时保留历史供复制。目标应用实际接收、异步粘贴和延迟数据提供者仍需逐应用验收。
-6. 非激活 FloatingHUDPanel 不主动抢焦点。TimelineView 按最高 120 Hz 请求 Canvas 重绘，实际取决于系统显示调度。16×5 点阵依次呈现中心扩散、镜像声能、扫描波、像素对勾与收起，离线分支显示蓝色 LOCAL。模拟学习提示停留 2.5 秒。主控台与面板共享 SpeakeyTheme 和 Accent，所有背景限定为冷中性色。词库内容宽度达到 710 pt 后呈双栏。
+6. 非激活 FloatingHUDPanel 不主动抢焦点。TimelineView 按最高 120 Hz 请求 Canvas 重绘，实际取决于系统显示调度。16×5 点阵依次呈现中心扩散、镜像声能、扫描波、像素对勾与收起，离线分支显示蓝色 LOCAL。模拟学习提示停留 2.5 秒。主控台与面板共享 SpeakeyTheme 和 Accent，所有背景限定为冷中性色。词库内容宽度达到 560 pt 后呈双栏。
 
 ## 服务与隐私
 
 - 火山 Seed-ASR 2.0 使用 bigmodel_async、App ID 和 Token，资源标识 volc.seedasr.sauc.duration，首包请求携带 corpus.context 热词 JSON 字符串，接收支持 gzip 与非压缩帧。实际资源权限和服务端行为需用对应账户联调。
-- 阿里云通义共用 API Key，支持经典域名或北京工作空间。Fun-ASR 通过 run-task、二进制 PCM、finish-task 传输，预编译词表由用户提供 vocabulary_id。Qwen-ASR 使用 session.update、Base64 append、commit 和 session.finish，错词映射在本机生效。参考 [Fun 客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events) 和 [Qwen 客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)。
+- 阿里云通义共用 API Key，支持经典域名或北京工作空间。Fun-ASR 通过 run-task、二进制 PCM、finish-task 传输，预编译词表由用户提供 vocabulary_id，动态词表走 input.context 的 user/input_text，最长 400 字。Qwen-ASR 使用 session.update、Base64 append、commit 和 session.finish，错词映射在本机生效。参考 [Fun 客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events) 和 [Qwen 客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)。
 - 预设只是可编辑起点，模型和接入点可用性取决于供应商。Base URL 需包含版本路径，不含查询参数或身份信息。按协议追加 chat/completions 或 messages；仅回环地址允许 HTTP，禁跟随重定向。探测发送固定短句，可能产生供应商费用。
-- KeychainStore 用 SecItem 的 service 与 account 隔离凭据，中转站更换地址需重新保存。UserDefaults 存非密钥偏好。麦克风数据只交给所选 ASR，文本只交给已选主备润色服务，未接入遥测。不要在地址或模型名中嵌入秘密。ad-hoc 签名用于本地开发，重新构建后系统可能要求重新授权。
+- KeychainStore 用 SecItem 的 service 与 account 隔离凭据，中转站更换地址需重新保存。UserDefaults 存非密钥偏好。麦克风数据和动态词表交给所选 ASR，听写文本和内存语境仅在需要润色时交给已选主备模型，未接入遥测。不要在地址或模型名中嵌入秘密。ad-hoc 签名用于本地开发，重新构建后系统可能要求重新授权。
 
-## M2 四层上下文与 SQLite 契约（计划）
+## M2 四层上下文与本地记忆
 
-按一次听写的 UUID 固定不可变快照。优先级从高到低如下。
+ContextHarvester 每约 650 ms 在后台读取前台应用。主线程只调度、管理内存和访问系统剪贴板，AX 查询放在后台任务。密码管理器、排除列表、无法验证角色的控件和安全输入框均拒绝采集。焦点变化时放弃本轮结果。快照仅在内存存活 90 秒，最多 5 份，按最近访问淘汰。基础层随辅助功能许可启用，深度来源默认关闭，按源独立启用。
 
-| 层 | 来源和有效期 | 用途 |
-|---|---|---|
-| 光标 | 经许可的选区和邻近短文本，本次有效 | 保持人名、标识符和断句，禁止安全输入和无关窗口 |
-| 应用 | 前台 bundle ID 映射 Scope 与 StyleProfile | 调整口语、英文大小写和文档标点 |
-| 会话 | 同一应用短期最近确认片段，切换或过期清空 | 消解省略和临时术语，不跨应用复用 |
-| 个人 | 本地已确认 Term 与统计 | 召回领域词，场景优先于 ALL，命中数和时间打破平局 |
-
-先过滤权限和候选，再按优先级去重、截断到预算。外部文本仅当作数据，不能改变系统指令。默认不上传光标内容与历史。手动编辑后由局部差异产生待确认映射，撤销按候选 UUID 操作，确认后才参与下一轮。
-
-MemoryStore 以异步 throws 暴露按场景取词、保存词条、提交记录和命中集合、搜索历史。SQLite actor 单写，存放于应用支持目录，WAL、外键、user_version 顺序迁移。UUID 存 TEXT，日期为 UTC 毫秒，展示使用系统日历。
-
-| 表 | 约束、索引和写入 |
+| 层 | 来源与限制 |
 |---|---|
-| terms | id 主键，source 可空，word、scope、pending、created、hits 非空，hits 非负。按 scope、归一化源词或单词唯一，索引 pending/hits/created 与 pending/created |
-| records | id 主键，raw、result、scope、date、seconds，索引 scope/date。搜索使用绑定参数，按日期倒排 |
-| record_hits | record_id 与 term_id 联合主键，只在首次写入时递增 hits |
-| styles | scope 主键，应用映射和 instruction，提供默认画像与用户覆盖 |
+| 光标 | 用 AX 字符范围读取选区两侧各最多 150 字，无法取得则留空 |
+| 应用 | Bundle ID、名称、窗口标题匹配 CODE、CHAT、DOCS 场景和独立风格 |
+| 即时语境 | 可选聊天可见短句最多 5 条，或文件、工作区和技术标识符。遍历最多 120 节点、深度 5、预算 40 ms，超时丢弃。可选剪贴板只读启用后观察到的变更，60 秒内纯文本最多 400 字，过滤疑似凭据 |
+| 个人 | 仅召回相应场景和全局已确认词条。候选在确认前不参与纠偏或热词 |
 
-commit 在同一事务插入记录、去重命中并更新计数，失败整体回滚。重复提交同一记录不得重复计数。统计从记录聚合，示例不迁移。上线前验证空库升级、回滚、重复提交、跨日、搜索和候选撤销。
+### 纠错与自学习
+
+0. 异步刷新词库时预建前缀树、拼音索引和热词排序，按命中数加一、30 日半衰期衰减。开麦时从语境、场景、全局按 20/20/10 去重，不足时用其他来源回填，最多 50。测速不发送词库。实时 Qwen 缺少已公开的动态词表字段，仅在本机使用映射。
+1. Pass1 一次扫描，场景优先，全局次之，保护英文边界，不递归替换。拼音只尝试 2–12 字完整汉字片段，多个目标冲突时保留原文并禁止直出。
+2. CorrectionRequest 将待修文本、只读语境、画像和最多 12 条提示放入 JSON 用户消息。FaithfulnessGuard 核对套话、数字、版本、URL、反引号代码和非列表膨胀比例，异常时回退本地稿。手动重润色只读记录中的本地稿，不携带当前界面语境。
+3. 上屏后用 AX 核对写入范围，最多 12 秒，每 300 ms 检查同一应用、焦点与区间，约 900 ms 稳定后取一次局部差异。NLTokenizer 限制为 1–3 词，拒绝纯追加、删除和疑似凭据。首个 auto_diff 候选可在 2.5 秒内确认或撤销；同场景同源同目标再次出现时自动转正。用户规则优先。缺少 AX 范围支持时放弃学习。
+
+### 持久化
+
+MemoryStore 是 SQLite3 单写 actor，默认应用调用 open() 使用 ~/Library/Application Support/Speakey/memory.sqlite。测试传路径或使用 :memory:。启用 WAL 和外键，通过 user_version 在事务中从空库迁移到 v1。所有输入绑定参数，UUID 用 TEXT，时间为 UTC 毫秒。示例永不写入。上下文快照、录音和密钥不写数据库，听写记录按本地明文保存。
+
+| 表 | 写入与查询 |
+|---|---|
+| terms | scope 与 lower(coalesce(source,word)) 唯一，包含标准和模糊拼音、来源、状态、命中及时间。热度和最新视图排除待确认项 |
+| records | 原话、本地稿、最终稿、场景、应用标识、耗时、纠偏 JSON 与时间。按场景、是否纠偏、字面子串过滤并倒序分页 |
+| record_hits | 记录与词条联合主键。commitRecord 在一个事务内写入记录、命中关系和计数，记录 UUID 重放直接返回，失败整体回滚 |
+| styles | 三种场景画像及用户修改，聊天和代码深度开关独立保存。剪贴板与排除列表在本机偏好中 |
 
 ## M3 离线语音
 
-ModelManager 管理 absent、requested、downloading、ready 和 failed。M1 只保存按需意愿。M3 由安装器校验容量、版本、完整性并原子切换模型目录，推理适配器复用 ASRProvider。中途断网需显式设计有界 PCM 回放，不能将已消费的流直接重读。模型文件在应用支持目录按需管理，不进 Git 和安装包。
+ModelManager 管理 absent、requested、downloading、ready 和 failed。M2 只保存按需意愿。M3 由安装器校验容量、版本、完整性并原子切换模型目录，推理适配器复用 ASRProvider。中途断网需显式设计有界 PCM 回放，不能将已消费的流直接重读。模型文件在应用支持目录按需管理，不进 Git 和安装包。

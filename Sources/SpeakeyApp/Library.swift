@@ -13,7 +13,7 @@ struct Lexicon: View {
       s.notice = "请填写词条，或输入 错词 -> 正词"
       return
     }
-    s.terms.append(term)
+    s.mutate { try await $0.save(term) }
     input = ""
     order = .latest
     s.notice = ""
@@ -50,18 +50,22 @@ struct Lexicon: View {
           Text(term.scope.rawValue).font(.system(size: 10, weight: .medium, design: .monospaced))
             .foregroundStyle(p.sub).padding(4).background(
               p.raised, in: RoundedRectangle(cornerRadius: 4))
-          if term.pending {
+          if !sample && term.pending {
             Button("确认") {
-              var accepted = term
-              accepted.pending = false
-              s.terms.removeAll { $0.id == term.id }
-              s.terms.append(accepted)
+              s.resolve(term, confirm: true)
               order = .latest
             }.foregroundStyle(p.accent)
           }
           Meter(ratio: Double(term.hits) / Double(peak), p: p)
             .frame(width: 42)
           Text("\(term.hits)次").monospacedDigit().font(.caption).foregroundStyle(p.sub)
+          if !sample {
+            Button {
+              s.resolve(term, confirm: false)
+            } label: {
+              Image(systemName: "xmark").font(.caption)
+            }.help(term.pending ? "撤销" : "删除")
+          }
         }.frame(height: 41).overlay(alignment: .bottom) {
           Rectangle().fill(p.line).frame(height: 1)
         }
@@ -69,11 +73,8 @@ struct Lexicon: View {
     }.card(p)
     Text("场景风格").font(.headline)
     HStack {
-      ForEach(StyleProfile.defaults, id: \.scope) { item in
-        VStack(alignment: .leading, spacing: 6) {
-          Text(item.apps).bold()
-          Text(item.instruction).font(.caption).foregroundStyle(p.sub)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+      ForEach(s.styles, id: \.scope) { item in
+        StyleEditor(s: s, style: item).id(item.deepContextEnabled.description + item.scope.rawValue)
       }
     }.card(p)
   }
@@ -83,17 +84,21 @@ struct History: View {
   @State var query = ""
   @State var filter = 0
   let filters = ["全部", "代码", "聊天", "文档", "已纠偏"]
+  @State var loaded = [Record]()
+  @State var limit = 50
   var body: some View {
     let sample = s.history.isEmpty
-    let records = (sample ? Examples.records : s.history).filter { item in
-      (query.isEmpty || (item.raw + item.result).localizedCaseInsensitiveContains(query))
-        && (filter == 0
-          || (filter == 4 ? item.raw != item.result : Scope.allCases[filter] == item.scope))
-    }
+    let records =
+      sample
+      ? Examples.records.filter { item in
+        (query.isEmpty || (item.raw + item.result).localizedCaseInsensitiveContains(query))
+          && (filter == 0
+            || (filter == 4 ? item.raw != item.result : Scope.allCases[filter] == item.scope))
+      } : loaded
     HStack {
       Image(systemName: "magnifyingglass")
       TextField("搜索原话或纠偏结果", text: $query).textFieldStyle(.plain)
-      Text(sample ? "示例记录" : "本次会话").foregroundStyle(s.palette.sub)
+      Text(sample ? "示例记录" : "本地记录").foregroundStyle(s.palette.sub)
     }.card(s.palette)
     HStack {
       ForEach(filters.indices, id: \.self) { i in
@@ -101,10 +106,29 @@ struct History: View {
       }
     }
     if records.isEmpty { Text("没有符合条件的记录").card(s.palette) }
-    ForEach(records) { record in HistoryRow(s: s, item: record) }
+    LazyVStack(spacing: 14) {
+      ForEach(records) { record in HistoryRow(sample: sample, s: s, item: record) }
+      if !sample && records.count == limit { Button("加载更多") { limit += 50 }.chip(s.palette) }
+    }.task(
+      id: HistoryQuery(
+        query: query, filter: filter, limit: limit,
+        version: s.recordVersion)
+    ) {
+      do {
+        let values =
+          try await s.database?.history(
+            query: query, scope: filter == 4 ? .ALL : Scope.allCases[filter],
+            corrected: filter == 4, limit: limit) ?? []
+        if !Task.isCancelled { loaded = values }
+      } catch { s.notice = error.localizedDescription }
+    }
   }
 }
+private struct HistoryQuery: Equatable {
+  let query: String, filter: Int, limit: Int, version: Int
+}
 struct HistoryRow: View {
+  let sample: Bool
   let s: Session, item: Record
   @State var hover = false
   @State var diff = false
@@ -121,41 +145,32 @@ struct HistoryRow: View {
             s.notice = "已复制"
           }
           Button("对比") { diff.toggle() }
-          Button("重润色") {
-            Task {
-              do {
-                let result = try await s.polish(item.raw, item.scope, force: true)
-                if let i = s.history.firstIndex(where: { $0.id == item.id }) {
-                  s.history[i].result = result
-                } else {
-                  s.history.append(Record(item.raw, result, item.scope))
-                }
-              } catch { s.notice = error.localizedDescription }
+          if !sample {
+            Button("重润色") { s.repolish(item) }
+            Button("错词入库") {
+              let pair = item.fixes.first(where: { fix in
+                !s.terms.contains(where: { $0.id == fix.id })
+              }).flatMap {
+                Term($0.source + " -> " + $0.word, item.scope, pending: true)
+              }
+              guard
+                var term = pair
+                  ?? PassiveLearner.candidate(item.raw, item.result, scope: item.scope)
+              else {
+                s.notice = "没有可提取的局部替换词"
+                return
+              }
+              term.origin = .manual
+              let candidate = term
+              s.mutate { try await $0.save(candidate) }
             }
-          }
-          Button("错词入库") {
-            var a = Array(item.raw)
-            var b = Array(item.result)
-            while !a.isEmpty && a.first == b.first {
-              a.removeFirst()
-              b.removeFirst()
-            }
-            while !a.isEmpty && a.last == b.last {
-              a.removeLast()
-              b.removeLast()
-            }
-            guard !b.isEmpty,
-              let term = Term(
-                (a.isEmpty ? "" : String(a) + " -> ") + String(b), item.scope, pending: true)
-            else {
-              s.notice = "没有可提取的替换词"
-              return
-            }
-            s.terms.append(term)
-            s.notice = "已加入待确认候选 · " + term.label
           }
         }
       }.frame(height: 20)
+      if !item.fixes.isEmpty {
+        Text(item.fixes.map { $0.source + " → " + $0.word }.joined(separator: " · ")).font(.caption)
+          .foregroundStyle(s.palette.accent)
+      }
       if diff { Text(item.raw).strikethrough().foregroundStyle(s.palette.sub) }
       Text(item.result).textSelection(.enabled)
     }.card(s.palette).onHover { hover = $0 }
