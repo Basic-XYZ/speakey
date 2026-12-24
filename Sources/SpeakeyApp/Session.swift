@@ -78,7 +78,9 @@ enum Phase: String, CaseIterable {
   var managing = Set<OfflineModelID>()
   var localMode: LocalMode?
   var localMessage = ""
-  var recording = false
+  var recording = false {
+    didSet { monitor.syncRecordingState(recording) }
+  }
   var listener: Task<Void, Never>?
   let capture = AudioCaptureEngine(), keys = KeychainStore(), monitor = HotkeyMonitor(),
     ducker = SystemAudioDucker()
@@ -239,8 +241,8 @@ enum Phase: String, CaseIterable {
     }
   }
   func restorePlayback(wait: Bool = false) {
-    playback.end(wait: wait)
     ducker.restore()
+    playback.end(wait: wait)
   }
   func stop() {
     held = false
@@ -365,6 +367,7 @@ enum Phase: String, CaseIterable {
         recording = true
         let retain = prefs.keepRecordings != false
         if prefs.pauseMusic != false {
+          ducker.lower()
           playback.begin { [ducker] in ducker.lower() }
         } else if prefs.duck {
           ducker.lower()

@@ -56,16 +56,30 @@ import Testing
   for rate in [0.0, -1.0, Double.nan, Double.infinity, 1] {
     #expect(!AudioCaptureEngine.validInput(rate: rate, channels: 1))
   }
-  // Bluetooth A2DP bypass protects music playback quality when a built-in mic exists.
+  // Bluetooth A2DP bypass protects music playback quality when a built-in mic exists and lid is open.
   #expect(
     AudioCaptureEngine.shouldBypassBluetoothInput(
       inputTransport: 0x626c_7565, outputTransport: 0x626c_7565, hasBuiltInInput: true))
+  #expect(
+    !AudioCaptureEngine.shouldBypassBluetoothInput(
+      inputTransport: 0x626c_7565, outputTransport: 0x626c_7565, hasBuiltInInput: true,
+      isClamshellClosed: true))
   #expect(
     !AudioCaptureEngine.shouldBypassBluetoothInput(
       inputTransport: 0x626c_7565, outputTransport: 0x626c_7565, hasBuiltInInput: false))
   #expect(
     !AudioCaptureEngine.shouldBypassBluetoothInput(
       inputTransport: 0x626c_746e, outputTransport: 0x626c_7565, hasBuiltInInput: true))
+  // Bluetooth AVRCP / external devices also need volume scalar ducking in addition to HAL mute.
+  #expect(
+    SystemAudioDucker.shouldAlsoDuckVolumeScalar(
+      outputTransport: 0x626c_7565, didSetHardwareMute: true))
+  #expect(
+    !SystemAudioDucker.shouldAlsoDuckVolumeScalar(
+      outputTransport: 0x626c_746e, didSetHardwareMute: true))
+  #expect(
+    SystemAudioDucker.shouldAlsoDuckVolumeScalar(
+      outputTransport: 0x626c_746e, didSetHardwareMute: false))
 }
 
 @Test func streamingTimeoutCancelsBlockedRequest() async {

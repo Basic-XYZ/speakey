@@ -165,10 +165,19 @@ struct HotkeyBinding: Equatable {
   private var gate = HoldGate()
   private var tapGate = TapToggleGate()
   private var delivery = HotkeyDelivery()
+  private var recordingActive = false
+  private var swallowNextRelease = false
   private var localHold = false
   private var timer: Task<Void, Never>?
   public private(set) var status = HotkeyStatus.unavailable
   public init() {}
+
+  public func syncRecordingState(_ active: Bool) {
+    recordingActive = active
+    if !active {
+      tapGate.reset()
+    }
+  }
 
   public nonisolated static var secureInput: Bool { IsSecureEventInputEnabled() }
   private var live: Bool {
@@ -360,7 +369,7 @@ struct HotkeyBinding: Equatable {
       let down = binding.edge(
         type, code, event.flags,
         fnState: code == 63 && CGEventSource.keyState(.combinedSessionState, key: 63),
-        active: tapGate.isPressed)
+        active: tapGate.isPressed || swallowNextRelease)
     else { return }
     if global && down && !Self.secureInput && status == .listening {
       status = .verified
@@ -368,17 +377,37 @@ struct HotkeyBinding: Equatable {
     }
     guard delivery.accept(timestamp: event.timestamp, down: down) else { return }
     let now = ProcessInfo.processInfo.systemUptime
+    // TypeZero-style instant stop on key-down when already recording; swallow that stop key's release!
+    if swallowNextRelease {
+      if !down {
+        swallowNextRelease = false
+        tapGate.reset()
+        return
+      }
+      // Dropped release recovery: treat fresh press normally.
+      swallowNextRelease = false
+    }
     if down {
-      guard !Self.secureInput else { return }
-      tapGate.press(now)
-    } else if tapGate.release(now) {
-      log.info("toggle tap key=\(code) global=\(global)")
+      guard !Self.secureInput, NSEvent.pressedMouseButtons == 0 else { return }
+      if recordingActive {
+        swallowNextRelease = true
+        tapGate.reset()
+        log.info("toggle instant-stop key=\(code) global=\(global)")
+        action?(.toggle)
+      } else {
+        tapGate.press(now)
+      }
+    } else if NSEvent.pressedMouseButtons == 0 && tapGate.release(now) {
+      log.info("toggle tap-start key=\(code) global=\(global)")
       action?(.toggle)
+    } else {
+      tapGate.reset()
     }
   }
 
   private func release() {
     tapGate.reset()
+    swallowNextRelease = false
     guard timer != nil else { return }
     timer?.cancel()
     timer = nil
