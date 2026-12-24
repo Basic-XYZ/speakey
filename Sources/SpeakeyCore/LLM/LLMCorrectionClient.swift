@@ -28,8 +28,7 @@ public struct LLMCorrectionClient: Sendable {
     }
   }
   public static func bypass(_ text: String, threshold: Int) -> Bool {
-    threshold > 0 && text.count <= threshold
-      && !["呃", "嗯", "那个", "就是说", "然后然后"].contains(where: text.contains)
+    Pass1Result(text: text).bypass(threshold)
   }
   func request(_ text: String, _ config: LLMProviderConfig, _ style: String) throws -> URLRequest {
     guard let url = config.endpoint, !config.model.isEmpty else { throw URLError(.badURL) }

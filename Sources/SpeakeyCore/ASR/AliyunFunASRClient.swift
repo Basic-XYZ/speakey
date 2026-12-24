@@ -2,11 +2,13 @@ import Foundation
 
 public struct AliyunFunASRClient: StreamingProvider {
   let key: String, workspace: String, vocabulary: String, qwen: Bool
+  let hotwords: [String]
   let id = UUID().uuidString.replacingOccurrences(of: "-", with: "")
   public init(
     key: String, workspace: String = "", vocabulary: String = "",
-    qwen: Bool = false
+    hotwords: [String] = [], qwen: Bool = false
   ) {
+    self.hotwords = hotwords
     self.key = key
     self.workspace = workspace
     self.vocabulary = vocabulary
@@ -45,13 +47,19 @@ public struct AliyunFunASRClient: StreamingProvider {
           ]
         ])
     }
+    var input = JSON()
+    if !hotwords.isEmpty {
+      let glossary = String(hotwords.prefix(50).joined(separator: "，").prefix(400))
+      input["context"] =
+        [["role": "user", "content": [["type": "input_text", "text": glossary]]]] as [JSON]
+    }
     var params: JSON = ["format": "pcm", "sample_rate": 16000]
     if !vocabulary.isEmpty { params["vocabulary_id"] = vocabulary }
     return try command(
       "run-task",
       [
         "task_group": "audio", "task": "asr", "function": "recognition",
-        "model": "fun-asr-realtime", "parameters": params, "input": JSON(),
+        "model": "fun-asr-realtime", "parameters": params, "input": input,
       ])
   }
   private func next(_ socket: Socket) async throws -> (String, JSON) {

@@ -12,9 +12,18 @@ public enum Order: String, CaseIterable {
     }
   }
 }
+public enum Origin: String, Codable, Sendable { case manual, auto_diff }
+public struct AppliedFix: Codable, Sendable, Equatable {
+  public let id: UUID, source: String, word: String
+}
 public struct Term: Identifiable, Codable, Sendable {
   public var id = UUID(), source: String?, word: String, scope: Scope, hits: Int, created: Date,
     pending: Bool
+  public var origin: Origin = .manual
+  public var lastHit: Date?
+  public func weight(at now: Date) -> Double {
+    Double(hits + 1) * exp2(-max(0, now.timeIntervalSince(lastHit ?? created)) / 2_592_000)
+  }
   public var label: String { (source.map { $0 + " → " } ?? "") + word }
   public init?(
     _ input: String, _ scope: Scope = .ALL, hits: Int = 0, created: Date = Date(),
@@ -34,8 +43,10 @@ public struct Term: Identifiable, Codable, Sendable {
 }
 public struct Record: Identifiable, Codable, Sendable {
   public var id = UUID(), date = Date(), raw: String, result: String, scope: Scope, seconds: Double
+  public var pass1: String, bundleID = "", latencyMS = 0, fixes = [AppliedFix]()
   public init(_ raw: String, _ result: String, _ scope: Scope, seconds: Double = 0) {
     self.raw = raw
+    pass1 = raw
     self.result = result
     self.scope = scope
     self.seconds = seconds
@@ -43,9 +54,11 @@ public struct Record: Identifiable, Codable, Sendable {
 }
 public struct StyleProfile: Codable, Sendable {
   public var scope: Scope, apps: String, instruction: String
+  public var omitTrailingPeriod = false, preserveCodeTokens = false, deepContextEnabled = false
   public static let defaults = [
-    Self(scope: .CODE, apps: "Cursor / Xcode", instruction: "保留标识符与英文大小写"),
-    Self(scope: .CHAT, apps: "微信 / 飞书", instruction: "自然口语，简洁直接"),
+    Self(
+      scope: .CODE, apps: "Cursor / Xcode", instruction: "保留标识符与英文大小写", preserveCodeTokens: true),
+    Self(scope: .CHAT, apps: "微信 / 飞书", instruction: "自然口语，简洁直接", omitTrailingPeriod: true),
     Self(scope: .DOCS, apps: "Notion / 邮件", instruction: "清晰分句，规范标点"),
   ]
 }
@@ -63,10 +76,4 @@ public struct Statistics: Sendable {
     let duration = records.reduce(0) { $0 + $1.seconds }
     wpm = duration > 0 ? Int(Double(records.reduce(0) { $0 + $1.result.count }) * 12 / duration) : 0
   }
-}
-public protocol MemoryStore: Sendable {
-  func terms(for scope: Scope) async throws -> [Term]
-  func save(_ term: Term) async throws
-  func commit(_ record: Record, hits: Set<UUID>) async throws
-  func history(query: String, scope: Scope) async throws -> [Record]
 }
