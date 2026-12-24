@@ -28,6 +28,7 @@ public protocol ASRProvider: Sendable {
   func transcribe(_ audio: AudioStream) async throws -> String
 }
 protocol StreamingProvider: ASRProvider {
+  static var socketSession: URLSession { get }
   func request() throws -> URLRequest
   func begin(_ socket: Socket) async throws
   func send(_ socket: Socket, _ data: Data) async throws
@@ -35,8 +36,10 @@ protocol StreamingProvider: ASRProvider {
   func receive(_ socket: Socket) async throws -> String
 }
 extension StreamingProvider {
+  static var socketSession: URLSession { .shared }
+
   public func transcribe(_ audio: AudioStream) async throws -> String {
-    let socket = URLSession.shared.webSocketTask(with: try request())
+    let socket = Self.socketSession.webSocketTask(with: try request())
     socket.resume()
     defer { socket.cancel(with: .normalClosure, reason: nil) }
     return try await withThrowingTaskGroup(of: String?.self) { group in

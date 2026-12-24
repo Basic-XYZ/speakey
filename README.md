@@ -27,7 +27,7 @@ open build/Speakey.app
 
 | 服务 | 配置 |
 |---|---|
-| 火山 Seed-ASR 2.0 | 保存 App ID 和 Token，确认已开通流式识别资源 `volc.seedasr.sauc.duration`。 |
+| 火山 Seed-ASR 2.0 | 优先保存 API Key。未配置 API Key 时可展开「旧版凭据」保存 App ID 和 Token。确认已开通流式识别资源 `volc.seedasr.sauc.duration`。 |
 | 通义 | 保存 DashScope API Key，按需填写北京 Workspace ID。Fun-ASR 可填预编译热词表 ID，实时 Qwen-ASR 使用本地词库纠偏。 |
 | 纠偏与润色 | 默认关闭。选择预设或自定义中转站，填模型 ID 和密钥，再选择主用及可选备用。中转站 Base URL 填至版本路径，例如 `https://example.org/v1`。OpenAI 兼容协议自动追加 `chat/completions`，Anthropic 兼容协议追加 `messages`。仅本机回环允许 HTTP。 |
 

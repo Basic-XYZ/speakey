@@ -88,12 +88,7 @@ enum Phase: String, CaseIterable {
   }
   func provider(_ type: SpeechService, words: [String] = []) throws -> any ASRProvider {
     if type == .seed {
-      guard let app = try keys.read("seed.id"), let token = try keys.read("seed.token") else {
-        throw SpeechError.credentials
-      }
-      return VolcSeedASRClient(
-        appID: app, token: token,
-        hotwords: words)
+      return try VolcSeedASRClient(read: keys.read, hotwords: words)
     }
     guard let key = try keys.read("ali") else { throw SpeechError.credentials }
     return AliyunFunASRClient(

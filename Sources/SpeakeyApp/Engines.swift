@@ -22,8 +22,13 @@ struct Engines: View {
         }
         if type == s.prefs.service {
           if type == .seed {
-            SecretField(s: s, label: "App ID", account: "seed.id")
-            SecretField(s: s, label: "Token", account: "seed.token")
+            SecretField(s: s, label: "API Key", account: VolcSeedASRClient.Slot.apiKey)
+            DisclosureGroup("旧版凭据 · App ID + Token（未配置 API Key 时使用）") {
+              VStack(spacing: 12) {
+                SecretField(s: s, label: "App ID", account: VolcSeedASRClient.Slot.appID)
+                SecretField(s: s, label: "Token", account: VolcSeedASRClient.Slot.token)
+              }.padding(.top, 8)
+            }.focusEffectDisabled()
             Text("自动使用已确认的场景词库").font(.caption).foregroundStyle(p.sub)
           } else {
             FormRow(title: "识别模型") {

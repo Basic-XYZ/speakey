@@ -2,20 +2,64 @@ import Foundation
 import zlib
 
 public struct VolcSeedASRClient: StreamingProvider {
-  let appID: String, token: String, hotwords: [String]
-  public init(appID: String, token: String, hotwords: [String]) {
-    self.appID = appID
-    self.token = token
+  public enum Slot {
+    public static let apiKey = "seed.apikey", appID = "seed.id", token = "seed.token"
+  }
+  private enum Auth: Sendable {
+    case key(String)
+    case legacy(String, String)
+  }
+  private let auth: Auth
+  let hotwords: [String]
+  static let socketSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.connectionProxyDictionary = [:]
+    return URLSession(configuration: config)
+  }()
+
+  public init(apiKey: String, hotwords: [String]) {
+    auth = .key(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
     self.hotwords = hotwords
   }
+  public init(appID: String, token: String, hotwords: [String]) {
+    auth = .legacy(
+      appID.trimmingCharacters(in: .whitespacesAndNewlines),
+      token.trimmingCharacters(in: .whitespacesAndNewlines))
+    self.hotwords = hotwords
+  }
+  public init(read: (String) throws -> String?, hotwords: [String]) throws {
+    func value(_ slot: String) throws -> String? {
+      guard let text = try read(slot)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !text.isEmpty else { return nil }
+      return text
+    }
+    if let key = try value(Slot.apiKey) {
+      self.init(apiKey: key, hotwords: hotwords)
+    } else {
+      guard let app = try value(Slot.appID), let token = try value(Slot.token) else {
+        throw SpeechError.credentials
+      }
+      self.init(appID: app, token: token, hotwords: hotwords)
+    }
+  }
+
   func request() throws -> URLRequest {
-    guard !appID.isEmpty, !token.isEmpty else { throw SpeechError.credentials }
     var r = URLRequest(
       url: URL(string: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")!)
     r.allHTTPHeaderFields = [
-      "X-Api-App-Key": appID, "X-Api-Access-Key": token,
-      "X-Api-Resource-Id": "volc.seedasr.sauc.duration", "X-Api-Connect-Id": UUID().uuidString,
+      "X-Api-Resource-Id": "volc.seedasr.sauc.duration",
+      "X-Api-Connect-Id": UUID().uuidString,
+      "X-Api-Request-Id": UUID().uuidString,
     ]
+    switch auth {
+    case .key(let key):
+      guard !key.isEmpty else { throw SpeechError.credentials }
+      r.setValue(key, forHTTPHeaderField: "X-Api-Key")
+    case .legacy(let app, let token):
+      guard !app.isEmpty, !token.isEmpty else { throw SpeechError.credentials }
+      r.setValue(app, forHTTPHeaderField: "X-Api-App-Key")
+      r.setValue(token, forHTTPHeaderField: "X-Api-Access-Key")
+    }
     return r
   }
   func payload() throws -> Data {

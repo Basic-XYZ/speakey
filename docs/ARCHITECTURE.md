@@ -15,7 +15,9 @@ Apple Silicon，macOS 15 起，Swift 6。使用系统同步原语、CoreAudio、
 
 ## 服务与隐私
 
-- 火山 Seed-ASR 2.0 使用 bigmodel_async、App ID 和 Token，资源标识 volc.seedasr.sauc.duration，首包请求携带 corpus.context 热词 JSON 字符串，接收支持 gzip 与非压缩帧。实际资源权限和服务端行为需用对应账户联调。
+- 火山 Seed-ASR 2.0 的听写和测速共用 bigmodel_async WebSocket。火山专用临时 URLSession 设置 `connectionProxyDictionary = [:]` 请求直连，其他服务沿用原网络设置。
+  - 优先读取钥匙串 `seed.apikey`，仅发送 `X-Api-Key` 作为凭据。缺失或全空白时才读取 `seed.id` 和 `seed.token`，分别发送 `X-Api-App-Key` 和 `X-Api-Access-Key`。双字段不全报凭据错误，钥匙串读取错误直接上抛，服务拒绝后不自动换凭据重试。
+  - 两种模式均发送 `X-Api-Resource-Id: volc.seedasr.sauc.duration` 和每次请求新生成的 `X-Api-Connect-Id`、`X-Api-Request-Id`。首包请求携带 corpus.context 热词 JSON 字符串，接收支持 gzip 与非压缩帧。实际资源权限和服务端行为需用对应账户联调。
 - 阿里云通义共用 API Key，支持经典域名或北京工作空间。Fun-ASR 通过 run-task、二进制 PCM、finish-task 传输，预编译词表由用户提供 vocabulary_id，动态词表走 input.context 的 user/input_text，最长 400 字。Qwen-ASR 使用 session.update、Base64 append、commit 和 session.finish，错词映射在本机生效。参考 [Fun 客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events) 和 [Qwen 客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)。
 - 预设只是可编辑起点，模型和接入点可用性取决于供应商。Base URL 需包含版本路径，不含查询参数或身份信息。按协议追加 chat/completions 或 messages；仅回环地址允许 HTTP，禁跟随重定向。探测发送固定短句，可能产生供应商费用。
 - KeychainStore 用 SecItem 的 service 与 account 隔离凭据，中转站更换地址需重新保存。UserDefaults 存非密钥偏好。麦克风数据和动态词表交给所选 ASR，听写文本和内存语境仅在需要润色时交给已选主备模型，未接入遥测。不要在地址或模型名中嵌入秘密。ad-hoc 签名用于本地开发，重新构建后系统可能要求重新授权。
