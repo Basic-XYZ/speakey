@@ -32,6 +32,15 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app"
+identity="${SPEAKEY_SIGN_IDENTITY:-}"
+if [[ -z "$identity" ]]; then
+  identity=$(security find-identity -v -p codesigning | awk '
+    /"(Apple Development|Developer ID Application):/ && !found && length($2)==40 && $2 ~ /^[[:xdigit:]]+$/ {print $2; found=1}')
+  if [[ -z "$identity" ]]; then
+    echo "未找到可用开发或分发证书，使用临时签名，重新构建可能需要重新授权。" >&2
+    identity=-
+  fi
+fi
+codesign --force --sign "$identity" "$app"
 codesign --verify --strict --verbose "$app"
 echo "$PWD/$app"

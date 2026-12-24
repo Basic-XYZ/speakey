@@ -32,7 +32,9 @@ enum Phase: String, CaseIterable {
       }
     }
   }
-  var global = false
+  private(set) var global = false
+  @ObservationIgnored private var permissionWatch: Task<Void, Never>?
+  @ObservationIgnored var revealConsole: (() -> Void)?
   var phase: Phase?
   var demo = false
   var scope = Scope.CODE
@@ -87,13 +89,35 @@ enum Phase: String, CaseIterable {
   var palette: Palette { Palette(prefs) }
   var preview: Bool { demo || phase == nil }
   var idle: Bool { !busy && ready && !deletingTerm }
+  func stopPermissionWatch() {
+    permissionWatch?.cancel()
+    permissionWatch = nil
+  }
   func install() {
     global = monitor.install(key: prefs.key, flags: .init(rawValue: prefs.flags)) {
       [weak self] down in
       guard let self else { return }
       if down { begin(inject: true) } else if held { stop() }
     }
+    if global {
+      stopPermissionWatch()
+    } else if permissionWatch == nil {
+      permissionWatch = Task { [weak self] in
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+          guard let self, !Task.isCancelled, !self.global else { return }
+          // Reinstalling the monitor releases its hold gate. Never interrupt an active trial.
+          if !self.held && AXIsProcessTrusted() { self.install() }
+        }
+      }
+    }
   }
+
+  private func showConsole() {
+    revealConsole?()
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
   func provider(_ type: SpeechService, words: [String] = []) throws -> any ASRProvider {
     if type == .seed {
       return try VolcSeedASRClient(read: keys.read, hotwords: words)
@@ -184,20 +208,41 @@ enum Phase: String, CaseIterable {
     listener?.cancel()
     learned = nil
     panel?.orderOut(nil)
-    let injector = inject ? TextInjector(deny: deny) : nil
-    guard !inject || injector != nil else {
-      notice = "请授权辅助功能并聚焦可编辑文本"
+    let app = NSWorkspace.shared.frontmostApplication
+    let frontID = app?.bundleIdentifier ?? ""
+    let inConsole =
+      inject && frontID == Bundle.main.bundleIdentifier && app?.processIdentifier == getpid()
+    let privacyNotice = "当前应用或密码框已受隐私保护，禁止听写上屏"
+    if inConsole && (Privacy.blocked(frontID, deny: deny) || TextInjector.protectedLocalFocus) {
+      notice = privacyNotice
       return
     }
-    let app = NSWorkspace.shared.frontmostApplication
-    let bundle = inject ? app?.bundleIdentifier ?? "" : ""
-    scope = inject ? ContextHarvester.scope(bundle, app?.localizedName ?? "") : .CODE
+    let copyTrial = inConsole && !TextInjector.hasEditableFocusInCurrentApp()
+    let injector: TextInjector?
+    if inject && !copyTrial {
+      guard AXIsProcessTrusted() else {
+        notice = "未获辅助功能授权：请在系统设置中重新开关 Speakey 权限"
+        if global { install() }
+        showConsole()
+        return
+      }
+      guard let target = TextInjector(deny: deny), target.pid == app?.processIdentifier else {
+        notice = privacyNotice
+        if !inConsole { showConsole() }
+        return
+      }
+      injector = target
+    } else {
+      injector = nil
+    }
+    let bundle = injector == nil ? "" : frontID
+    scope = injector == nil ? .CODE : ContextHarvester.scope(bundle, app?.localizedName ?? "")
     guard let index = indexes[scope], let database else { return }
     let words = index.hot.build(harvester.snapshot(bundle)?.keywords ?? [])
     busy = true
     held = inject
-    isTrial = !inject
-    let appName = inject ? app?.localizedName ?? "" : "Speakey"
+    isTrial = injector == nil
+    let appName = isTrial ? "Speakey" : app?.localizedName ?? ""
     notice = ""
     Task {
       defer {
@@ -279,6 +324,13 @@ enum Phase: String, CaseIterable {
           guard !Privacy.blocked(bundle, deny: deny) else { throw CocoaError(.userCancelled) }
           try await injector.insert(result)
           listen(injector, result, scene: scope)
+        } else if copyTrial {
+          let board = NSPasteboard.general
+          board.clearContents()
+          notice =
+            board.setString(result, forType: .string)
+            ? "试说结果已复制，切到任意输入框按住热键即可直接上屏"
+            : "复制失败，试说结果已保存在语音记录"
         }
         show(.injected)
         try? await Task.sleep(for: .milliseconds(750))
@@ -295,8 +347,7 @@ enum Phase: String, CaseIterable {
           show(.offline)
           try? await Task.sleep(for: .seconds(2))
         } else if inject {
-          NSApp.activate(ignoringOtherApps: true)
-          NSApp.windows.first { !($0 is NSPanel) }?.makeKeyAndOrderFront(nil)
+          showConsole()
         }
       }
     }

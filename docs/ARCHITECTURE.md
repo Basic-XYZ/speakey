@@ -6,11 +6,11 @@
 
 Apple Silicon，macOS 15 起，Swift 6。使用系统同步原语、CoreAudio、AVFoundation、Security、AppKit 与 SwiftUI。SwiftPM 的 SpeakeyCore 库提供数据、协议、适配器与策略，SpeakeyApp 可执行目标持有 UI 会话。采用全局按住说话和光标写入，无需注册系统输入源。测试从 Tests/SpeakeyCoreTests 直接调用核心模块。
 
-1. HotkeyMonitor 同时监听本应用和全局事件，用硬件键码区分左右修饰键。按满 140 ms 才进入录音，松开取消或结束。组合键用键码及修饰掩码匹配，监视器不吞掉系统快捷键，应选择未占用组合。Session 在 MainActor 上串行接收开始和结束，拒绝重入，记录前台应用与目标焦点。默认代码应用走 CODE，聊天应用走 CHAT，其余走 DOCS。
+1. HotkeyMonitor 同时监听本应用和全局事件，单修饰键按键码和事件左右设备位区分。缺少设备位时使用通用标志，Fn 兼用键态采样。未安装全局监听时，Session 每 1.2 秒静默检查辅助功能权限，获准后自动重装并停止轮询。仅点击设置入口才请求系统授权提示。按满 140 ms 才进入录音，松开取消或结束。组合键用键码及修饰掩码匹配，监视器不吞掉系统快捷键，应选择未占用组合。Session 在 MainActor 上串行接收开始和结束，拒绝重入，记录前台应用与目标焦点。默认代码应用走 CODE，聊天应用走 CHAT，其余走 DOCS。
 2. AudioCaptureEngine 使用 CoreAudio 支撑的 AVAudioEngine 输入 tap，按设备采样率请求约 1/90 秒的缓冲。系统可能合并缓冲。AVAudioConverter 转为单声道 16 kHz 有符号小端 Int16。每块做 16 个 Goertzel 频点估计。AudioLevelBus 单写多读，逐带原子发布，上升系数 0.86，下降 0.085，允许跨帧读取相邻样本。仅电平总线无锁，转换和流缓冲不承诺硬实时。PCM 经有界 AsyncThrowingStream 传出，积压超过 300 块报错。录音约 90 秒自动停止。可选 SystemAudioDucker 仅处理支持主音量的设备，用户中途改音量时不覆盖。
 3. ASRRouter 选择一个主引擎。WebSocket 建立和初始化限时 10 秒，收发并行，每 3200 字节一帧，尾块独立发送，结束后等最终结果最多 12 秒。界面消费最终稿。测速以 200 ms 静音测整次请求，空文本也算连通，不代表首字时间或识别质量。断网启用接管时由独立录音读取方交付本地回放，跳过联网润色。
 4. 已确认的全局和对应场景映射先在本地替换。按记录统计词条命中，候选不生效。润色默认关闭，首次保存可用配置且主用为空时自动开启。开启时无口癖、自我修正、列表线索、拼音歧义且字符数不超过阈值的句子跳过润色，手动重润色强制请求。LLMCorrectionClient 经短超时请求主模型，失败才请求显式备选一次，取消不转发。双失败保留本机纠偏结果并提示。历史、词条和画像存于本机 SQLite。空库显示零值与引导，无内置词条和历史。
-5. TextInjector 复核目标焦点，拒绝已识别的安全文本框。优先设置 AXSelectedText；不支持时复制所有可读剪贴板项目和类型，模拟 Command-V，350 ms 后仅在 changeCount 未变时还原。无法取得完整快照时拒绝覆盖。焦点变化时保留历史供复制。目标应用实际接收、异步粘贴和延迟数据提供者仍需逐应用验收。
+5. Speakey 内未聚焦编辑框时，热键试说将结果保留在剪贴板，手动点击试说不复制。TextInjector 要求辅助功能权限，拒绝排除应用和可识别的密码框，注入前复核前台 PID、应用标识及当前焦点。允许渲染子进程提供焦点，仅同 PID 启用被动学习。焦点仍相同时优先设置 AXSelectedText。直接写入失败、同应用焦点变化或无焦点信息时，复制所有可读剪贴板项目和类型，模拟 Command-V，350 ms 后仅在 changeCount 未变时还原。无法取得完整快照时拒绝覆盖。前台应用切换时取消写入，保留历史供复制。无焦点信息时无法验证隐藏的安全输入框。目标应用实际接收、异步粘贴和延迟数据提供者仍需逐应用验收。
 6. 非激活 FloatingHUDPanel 不主动抢焦点。TimelineView 按最高 120 Hz 请求 Canvas 重绘，实际取决于系统显示调度。气泡依次呈现速度线与弹出、16 路声能柱和峰值、半调网点扫描、手绘对勾与收起，离线分支用 LOCAL 和引擎名称区分。自动学习提示停留 2.5 秒。主控台、进度条和面板共享 SpeakeyTheme。默认黑白漫画暗墨，另有五套纸面主题。外观切换位于左下热键卡上方，右上留白。词库内容宽度达到 560 pt 后呈双栏。
 
 ## 服务与隐私
@@ -20,7 +20,7 @@ Apple Silicon，macOS 15 起，Swift 6。使用系统同步原语、CoreAudio、
   - 两种模式均发送 `X-Api-Resource-Id: volc.seedasr.sauc.duration` 和每次请求新生成的 `X-Api-Connect-Id`、`X-Api-Request-Id`。首包请求携带 corpus.context 热词 JSON 字符串，接收支持 gzip 与非压缩帧。实际资源权限和服务端行为需用对应账户联调。
 - 阿里云通义共用 API Key，支持经典域名或北京工作空间。Fun-ASR 通过 run-task、二进制 PCM、finish-task 传输，预编译词表由用户提供 vocabulary_id，动态词表走 input.context 的 user/input_text，最长 400 字。Qwen-ASR 使用 session.update、Base64 append、commit 和 session.finish，错词映射在本机生效。参考 [Fun 客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events) 和 [Qwen 客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)。
 - 预设只是可编辑起点，模型和接入点可用性取决于供应商。Base URL 需包含版本路径，不含查询参数或身份信息。按协议追加 chat/completions 或 messages；仅回环地址允许 HTTP，禁跟随重定向。探测发送固定短句，可能产生供应商费用。
-- KeychainStore 用 SecItem 的 service 与 account 隔离凭据，中转站更换地址需重新保存。UserDefaults 存非密钥偏好。麦克风数据和动态词表交给所选 ASR，听写文本和内存语境仅在需要润色时交给已选主备模型，未接入遥测。不要在地址或模型名中嵌入秘密。ad-hoc 签名用于本地开发，重新构建后系统可能要求重新授权。
+- KeychainStore 用 SecItem 的 service 与 account 隔离凭据，中转站更换地址需重新保存。UserDefaults 存非密钥偏好。麦克风数据和动态词表交给所选 ASR，听写文本和内存语境仅在需要润色时交给已选主备模型，未接入遥测。不要在地址或模型名中嵌入秘密。从临时签名切换至证书签名或更换签名身份时系统可能要求重新授权。
 
 ## M2 四层上下文与本地记忆
 
@@ -62,7 +62,7 @@ MemoryStore 是 SQLite3 单写 actor，默认应用调用 open() 使用 ~/Librar
 
 AppLaunchGuard 在创建 Session 前获取用户级文件锁并核对包标识。重复启动时分布式通知要求原实例打开 console，激活后新进程退出。关闭窗口后菜单栏仍保留入口。
 
-scripts/build-app.sh 组装 arm64 原生应用和三项权限说明，使用 ad-hoc 签名。scripts/package-dmg.sh 构建后暂存应用与 /Applications 链接，使用 hdiutil 制作压缩只读 DMG，验证校验和、挂载签名、架构、链接和二进制一致性，成功卸载后交付镜像。未进行 Developer ID 签名或公证。
+scripts/build-app.sh 组装 arm64 原生应用和三项权限说明，读取 SPEAKEY_SIGN_IDENTITY，未指定时选择首个有效的 Apple Development 或 Developer ID Application 身份，没有匹配证书时才使用临时签名。证书签名失败会终止构建。scripts/package-dmg.sh 构建后暂存应用与 /Applications 链接，使用 hdiutil 制作压缩只读 DMG，验证校验和、挂载签名、架构、链接和二进制一致性，成功卸载后交付镜像。脚本不执行公证。
 
 ## 六套手绘主题
 

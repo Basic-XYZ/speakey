@@ -1,17 +1,29 @@
 import AppKit
 
 @MainActor public struct TextInjector {
-  private let focus: AXUIElement
-  private let pid: pid_t
+  enum Route { case blocked, direct, paste }
+  nonisolated static func route(
+    bundleID: String, deny: Set<String>, safeFocus: Bool?, sameFocus: Bool
+  ) -> Route {
+    guard !Privacy.blocked(bundleID, deny: deny), safeFocus != false else { return .blocked }
+    return safeFocus == true && sameFocus ? .direct : .paste
+  }
+
+  private let bundleID: String
+  private let deny: Set<String>
+  private let focus: AXUIElement?
+  public let pid: pid_t
   private let selection: CFRange?
   private func stillFocused() -> Bool {
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+    guard let focus, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
       let current = Self.focused(), CFEqual(current, focus)
     else { return false }
     return Accessibility.safe(current)
   }
   public func monitorEdit(of text: String, scope: Scope) async -> Term? {
-    guard let selection, stillFocused(), text.utf16.count <= 2048,
+    var owner: pid_t = 0
+    guard let focus, let selection, AXUIElementGetPid(focus, &owner) == .success, owner == pid,
+      stillFocused(), text.utf16.count <= 2048,
       let count = Accessibility.value(focus, kAXNumberOfCharactersAttribute) as? Int,
       Accessibility.substring(focus, selection.location, text.utf16.count) == text
     else { return nil }
@@ -52,25 +64,57 @@ import AppKit
     else { return nil }
     return (item as! AXUIElement)
   }
+  // The native field editor also works before accessibility permission is granted.
+  public static func hasEditableFocusInCurrentApp() -> Bool {
+    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable {
+      return true
+    }
+    guard let element = focused(),
+      let role = Accessibility.value(element, kAXRoleAttribute) as? String
+    else { return false }
+    return [kAXTextFieldRole, kAXTextAreaRole, kAXSecureTextFieldSubrole].contains(role)
+  }
+
+  public static var protectedLocalFocus: Bool {
+    guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return false }
+    return editor.delegate is NSSecureTextField
+  }
+
   public init?(deny: Set<String> = []) {
     guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
-      let id = app.bundleIdentifier,
-      !Privacy.blocked(id, deny: deny), let element = Self.focused(), Accessibility.safe(element)
+      let id = app.bundleIdentifier, !Privacy.blocked(id, deny: deny)
     else { return nil }
-    var owner: pid_t = 0
-    guard AXUIElementGetPid(element, &owner) == .success, owner == app.processIdentifier else {
-      return nil
-    }
-    pid = owner
-    selection = Accessibility.range(element)
+    if app.processIdentifier == getpid(), Self.protectedLocalFocus { return nil }
+    let element = Self.focused()
+    guard
+      Self.route(
+        bundleID: id, deny: deny, safeFocus: element.map(Accessibility.safe), sameFocus: false)
+        != .blocked
+    else { return nil }
+    pid = app.processIdentifier
+    bundleID = id
+    self.deny = deny
     focus = element
+    selection = element.flatMap(Accessibility.range)
   }
+
+  private func checkedRoute() throws -> Route {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
+      app.processIdentifier == pid, app.bundleIdentifier == bundleID,
+      pid != getpid() || !Self.protectedLocalFocus
+    else { throw CocoaError(.userCancelled) }
+    let current = Self.focused()
+    let same = if let focus, let current { CFEqual(current, focus) } else { false }
+    let route = Self.route(
+      bundleID: bundleID, deny: deny, safeFocus: current.map(Accessibility.safe), sameFocus: same)
+    guard route != .blocked else { throw CocoaError(.userCancelled) }
+    return route
+  }
+
   public func insert(_ text: String) async throws {
-    guard stillFocused() else {
-      throw CocoaError(.userCancelled)
-    }
-    if AXUIElementSetAttributeValue(focus, kAXSelectedTextAttribute as CFString, text as CFString)
-      == .success
+    if try checkedRoute() == .direct, let focus,
+      AXUIElementSetAttributeValue(focus, kAXSelectedTextAttribute as CFString, text as CFString)
+        == .success
     {
       return
     }
@@ -85,6 +129,7 @@ import AppKit
       }
       return copy
     }
+    _ = try checkedRoute()
     guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
       let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false),
       board.changeCount == before

@@ -117,6 +117,8 @@ struct MainConsoleView: View {
         HotkeyPicker(s: s).tint(p.ink)
         if !s.global {
           Button("打开辅助功能设置 ↗") {
+            _ = HotkeyMonitor.requestAccessibilityPrompt()
+            s.notice = "若 Speakey 已勾选但仍未生效，请先关闭再重新打开一次开关"
             NSWorkspace.shared.open(
               URL(
                 string:

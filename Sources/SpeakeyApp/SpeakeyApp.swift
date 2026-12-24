@@ -13,14 +13,19 @@ import SwiftUI
     Window("快语 Speakey", id: "console") {
       MainConsoleView(s: session).onAppear {
         session.install()
-        delegate.reopen = { openWindow(id: "console") }
+        let open = openWindow
+        delegate.reopen = { open(id: "console") }
+        session.revealConsole = delegate.reopen
       }
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
       ) { _ in if session.idle { session.install() } }
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-      ) { _ in session.restorePlayback(wait: true) }
+      ) { _ in
+        session.stopPermissionWatch()
+        session.restorePlayback(wait: true)
+      }
     }.defaultSize(width: 1100, height: 790).windowStyle(.hiddenTitleBar)
     MenuBarExtra {
       Button("打开快语 Speakey") {
