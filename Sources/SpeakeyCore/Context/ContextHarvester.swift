@@ -19,24 +19,26 @@ public enum Privacy {
       options: .regularExpression) != nil
   }
   public static func clipboard(_ text: String, age: TimeInterval) -> String? {
-    guard age >= 0, age < 60, !sensitive(text) else { return nil }
+    guard age >= 0, age < 60, text.utf8.count <= 16384, !sensitive(text) else { return nil }
     return String(text.prefix(400))
   }
 }
 public struct ContextSnapshot: Encodable, Sendable {
   public let bundleID: String, appName: String, windowTitle: String, nearby: String,
     messages: [String], identifiers: [String], clipboard: String?
-  public var keywords: [String] {
-    var result = identifiers
-    for text in [windowTitle, nearby] + messages {
-      result += Patterns.matches(#"[A-Za-z][A-Za-z0-9_]{1,39}|[\x{4e00}-\x{9fff}]{2,8}"#, text)
-    }
-    return Array(result.prefix(100))
+  public let keywords: [String]
+  public let filename: String?, workspace: String?
+  private enum CodingKeys: String, CodingKey {
+    case bundleID, appName, windowTitle, nearby, messages, identifiers, clipboard, filename,
+      workspace
   }
   public init(
     bundleID: String, appName: String = "", windowTitle: String = "", nearby: String = "",
-    messages: [String] = [], identifiers: [String] = [], clipboard: String? = nil
+    messages: [String] = [], identifiers: [String] = [], clipboard: String? = nil,
+    filename: String? = nil, workspace: String? = nil
   ) {
+    self.filename = filename
+    self.workspace = workspace
     self.bundleID = bundleID
     self.appName = appName
     self.windowTitle = windowTitle
@@ -44,6 +46,11 @@ public struct ContextSnapshot: Encodable, Sendable {
     self.messages = messages
     self.identifiers = identifiers
     self.clipboard = clipboard
+    var result = identifiers
+    for text in [windowTitle, nearby] + messages {
+      result += Patterns.matches(#"[A-Za-z][A-Za-z0-9_]{1,39}|[\x{4e00}-\x{9fff}]{2,8}"#, text)
+    }
+    keywords = Array(result.prefix(100))
   }
 }
 public struct ContextCache: Sendable {
@@ -156,8 +163,8 @@ public struct ContextOptions: Equatable, Sendable {
     }
     guard loop == nil else { return }
     loop = Task { [weak self] in
-      while !Task.isCancelled {
-        await self?.refresh()
+      while !Task.isCancelled, let self {
+        await self.refresh()
         try? await Task.sleep(for: .milliseconds(650))
       }
     }
@@ -210,7 +217,8 @@ public struct ContextOptions: Equatable, Sendable {
     cache.put(
       ContextSnapshot(
         bundleID: id, appName: name, windowTitle: result.windowTitle, nearby: result.nearby,
-        messages: result.messages, identifiers: result.identifiers, clipboard: clip))
+        messages: result.messages, identifiers: result.identifiers, clipboard: clip,
+        filename: result.filename, workspace: result.workspace))
     active = id
   }
   private nonisolated static func scan(
@@ -229,6 +237,8 @@ public struct ContextOptions: Equatable, Sendable {
     let scope = Self.scope(id, name)
     var messages = [String]()
     var tokens = [String]()
+    var filename: String?
+    var workspace: String?
     if let window, scope == .CHAT && options.chat || scope == .CODE && options.code {
       let visible = walk(window)
       if scope == .CHAT {
@@ -237,8 +247,18 @@ public struct ContextOptions: Equatable, Sendable {
         let names = title.components(separatedBy: CharacterSet(charactersIn: "—–|/")).map {
           $0.trimmingCharacters(in: .whitespaces)
         }
+        let parts = names.filter { !$0.isEmpty && $0 != name }
+        filename = parts.first(where: { $0.contains(".") })
+        workspace = parts.first(where: { $0 != filename })
+        if let document = Accessibility.value(window, kAXDocumentAttribute) as? String,
+          let url = URL(string: document), url.isFileURL, !Privacy.sensitive(url.lastPathComponent)
+        {
+          filename = url.lastPathComponent
+          let folder = url.deletingLastPathComponent().lastPathComponent
+          if workspace == nil && !Privacy.sensitive(folder) { workspace = folder }
+        }
         tokens =
-          names
+          [filename, workspace].compactMap { $0 }
           + Patterns.matches(
             #"\b(?:[a-zA-Z]+[A-Z][a-zA-Z0-9]*|[A-Za-z]+_\w+|[A-Z]{2,})\b"#,
             ([near] + visible).joined(separator: " "))
@@ -250,7 +270,7 @@ public struct ContextOptions: Equatable, Sendable {
     else { return nil }
     return ContextSnapshot(
       bundleID: id, appName: name, windowTitle: title, nearby: near, messages: messages,
-      identifiers: Array(tokens.prefix(40)))
+      identifiers: Array(tokens.prefix(40)), filename: filename, workspace: workspace)
   }
   public nonisolated static func scope(_ id: String, _ name: String) -> Scope {
     let target = (id + " " + name).lowercased()
@@ -267,7 +287,8 @@ public struct ContextOptions: Equatable, Sendable {
     return .DOCS
   }
   private nonisolated static func walk(_ root: AXUIElement) -> [String] {
-    let end = ContinuousClock.now.advanced(by: .milliseconds(40))
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(40))
+    let end = deadline.advanced(by: .milliseconds(-5))
     var queue = [(root, 0)]
     var index = 0
     var lines = [String]()
@@ -296,6 +317,6 @@ public struct ContextOptions: Equatable, Sendable {
         queue += nodes.prefix(120 - queue.count).map { ($0, depth + 1) }
       }
     }
-    return ContinuousClock.now <= end ? lines : []
+    return ContinuousClock.now <= deadline ? lines : []
   }
 }

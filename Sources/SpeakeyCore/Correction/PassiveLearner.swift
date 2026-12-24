@@ -18,6 +18,18 @@ public enum PassiveLearner {
       old = prefix + old + tail
       new = prefix + new + tail
     }
+    // A one-character Han replacement could change every occurrence of a common character.
+    if old.count == 1 && !ascii(old.first!) {
+      if let previous = left.last, previous.isLetter && !previous.isASCII {
+        old = String(previous) + old
+        new = String(previous) + new
+      } else if let next = before.suffix(suffix).first, next.isLetter && !next.isASCII {
+        old.append(next)
+        new.append(next)
+      } else {
+        return nil
+      }
+    }
     let tokenizer = NLTokenizer(unit: .word)
     for value in [old, new] {
       guard value.count <= 32, !value.contains("\n"), !value.contains("->"), !value.contains("→"),

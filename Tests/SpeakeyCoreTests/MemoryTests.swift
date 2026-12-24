@@ -87,3 +87,16 @@ import Testing
   try await db.confirm(candidate.id)
   #expect(try await db.terms().first?.pending == false)
 }
+@Test func sevenDayTotalsIgnorePaging() async throws {
+  let db = try MemoryStore()
+  let now = Date()
+  for i in 0..<102 {
+    var r = Record("A", "AB", .DOCS, seconds: 1)
+    r.date = i == 101 ? now.addingTimeInterval(-86400 * 10) : now
+    try await db.commitRecord(r, hits: [])
+  }
+  let stats = try await db.statistics(now: now)
+  #expect(stats.daily.last == 202)
+  #expect(stats.corrections == 101)
+  #expect(stats.wpm == 24)
+}

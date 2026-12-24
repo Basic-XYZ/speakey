@@ -68,7 +68,11 @@ public struct Pass1Result: Sendable {
   }
 }
 public struct Pass1: Sendable {
-  private var byFirst = [Character: [Term]](), sounds = [String: [Term]]()
+  private struct Node: Sendable {
+    var next = [Character: Int]()
+    var term: Term?
+  }
+  private var nodes = [Node()], sounds = [String: [Term]]()
   private static func latin(_ c: Character) -> Bool {
     c.isASCII && (c.isLetter || c.isNumber || c == "_")
   }
@@ -76,14 +80,20 @@ public struct Pass1: Sendable {
     c.unicodeScalars.count == 1 && (0x3400...0x9fff).contains(c.unicodeScalars.first!.value)
   }
   public init(_ terms: [Term], scope: Scope) {
-    for t in terms.filter({ !$0.pending && ($0.scope == scope || $0.scope == .ALL) }).sorted(by: {
-      a, b in
-      if a.scope != b.scope { return a.scope == scope }
-      return (a.source ?? a.word).count > (b.source ?? b.word).count
-    }) {
+    for t in terms where !t.pending && (t.scope == scope || t.scope == .ALL) {
       let key = t.source ?? t.word
-      guard let first = key.first else { continue }
-      byFirst[first, default: []].append(t)
+      var node = 0
+      for c in key {
+        if let next = nodes[node].next[c] {
+          node = next
+        } else {
+          let next = nodes.count
+          nodes[node].next[c] = next
+          nodes.append(Node())
+          node = next
+        }
+      }
+      if nodes[node].term == nil || t.scope == scope { nodes[node].term = t }
       if (2...12).contains(key.count) && key.allSatisfy(Self.han) {
         sounds[PhoneticIndexer(key).fuzzy, default: []].append(t)
       }
@@ -96,15 +106,18 @@ public struct Pass1: Sendable {
     while i < chars.count {
       let start = i
       var chosen: Term?
-      for term in byFirst[chars[i]] ?? [] {
-        let key = term.source ?? term.word
-        let end = i + key.count
-        guard end <= chars.count, chars[i..<end].elementsEqual(key) else { continue }
-        if Self.latin(chars[i]) && i > 0 && Self.latin(chars[i - 1]) { continue }
-        if Self.latin(chars[end - 1]) && end < chars.count && Self.latin(chars[end]) { continue }
-        chosen = term
-        i = end
-        break
+      var node = 0
+      var end = start
+      if start == 0 || !Self.latin(chars[start]) || !Self.latin(chars[start - 1]) {
+        while end < chars.count, let next = nodes[node].next[chars[end]] {
+          end += 1
+          node = next
+          guard let term = nodes[node].term else { continue }
+          if Self.latin(chars[end - 1]) && end < chars.count && Self.latin(chars[end]) { continue }
+          if chosen?.scope != .ALL && chosen != nil && term.scope == .ALL { continue }
+          chosen = term
+          i = end
+        }
       }
       // Only replace an entire bounded Han run. Homophones with multiple targets abstain.
       if chosen == nil && !sounds.isEmpty && Self.han(chars[i])

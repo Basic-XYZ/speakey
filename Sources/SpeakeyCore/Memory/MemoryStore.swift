@@ -204,6 +204,25 @@ public actor MemoryStore {
   public func updateResult(_ id: UUID, _ result: String) throws {
     try db.run("UPDATE records SET result=? WHERE id=?", [result, id.uuidString])
   }
+  public func statistics(now: Date = Date()) throws -> Statistics {
+    let calendar = Calendar.current
+    let start = calendar.startOfDay(for: now)
+    var result = Statistics([], now: now)
+    var seconds = 0.0
+    for index in 0..<7 {
+      guard let day = calendar.date(byAdding: .day, value: index - 6, to: start),
+        let next = calendar.date(byAdding: .day, value: 1, to: day)
+      else { throw MemoryError.invalid }
+      let row = try db.run(
+        "SELECT coalesce(sum(length(result)),0),coalesce(sum(raw<>result),0),coalesce(sum(seconds),0) FROM records WHERE created_ms>=? AND created_ms<?",
+        [day.ms, next.ms])[0]
+      result.daily[index] = Int(row[0]) ?? 0
+      result.corrections += Int(row[1]) ?? 0
+      seconds += Double(row[2]) ?? 0
+    }
+    result.wpm = seconds > 0 ? Int(Double(result.daily.reduce(0, +)) * 12 / seconds) : 0
+    return result
+  }
   public func history(
     query: String = "", scope: Scope = .ALL, corrected: Bool = false, limit: Int = 50,
     offset: Int = 0

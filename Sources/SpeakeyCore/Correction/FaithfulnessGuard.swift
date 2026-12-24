@@ -40,7 +40,12 @@ public struct CorrectionRequest: Encodable, Sendable {
     dictation = pass.text
     referenceOnly = snapshot
     self.style = style
-    vocabulary = Array((pass.fixes.map { $0.source + " → " + $0.word } + words).prefix(12))
+    let ranked = words.filter { pass.text.localizedCaseInsensitiveContains($0) }
+    var seen = Set<String>()
+    vocabulary = Array(
+      (pass.fixes.map { $0.source + " → " + $0.word } + ranked + words).filter {
+        seen.insert($0).inserted
+      }.prefix(12))
   }
   public func encoded() throws -> String {
     String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
