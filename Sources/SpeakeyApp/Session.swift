@@ -201,10 +201,10 @@ enum Phase: String, CaseIterable {
     log.info("phase=\(next.rawValue, privacy: .public)")
     phase = next
     if panel == nil { panel = FloatingHUDPanel(self) }
-    panel?.displayIsland()
+    panel?.displayIsland(interactive: learned != nil)
   }
   func close() {
-    panel?.orderOut(nil)
+    panel?.hideIsland()
     phase = nil
     demo = false
     isTrial = false
@@ -218,7 +218,7 @@ enum Phase: String, CaseIterable {
     guard idle else { return }
     listener?.cancel()
     learned = nil
-    panel?.orderOut(nil)
+    panel?.hideIsland()
     busy = true
     demo = true
     scope = .CODE
@@ -279,7 +279,7 @@ enum Phase: String, CaseIterable {
     }
     listener?.cancel()
     learned = nil
-    panel?.orderOut(nil)
+    panel?.hideIsland()
     let app = NSWorkspace.shared.frontmostApplication
     let frontID = app?.bundleIdentifier ?? ""
     let inConsole =
@@ -350,6 +350,9 @@ enum Phase: String, CaseIterable {
           return
         }
         show(.wake)
+        if prefs.polishing, let primary = prefs.models.first(where: { $0.id == prefs.main }) {
+          LLMCorrectionClient(store: keys).prewarm(primary)
+        }
         let automatic = prefs.automatic
         let local = offlineProvider
         let engine: ASRRouter
@@ -415,8 +418,12 @@ enum Phase: String, CaseIterable {
         }
         if let injector {
           guard !Privacy.blocked(bundle, deny: deny) else { throw CocoaError(.userCancelled) }
-          try await injector.insert(result)
-          listen(injector, result, scene: scope)
+          let outcome = try await injector.insert(result)
+          if outcome == .copiedFallback {
+            notice = "已切离原输入框，内容已存入剪贴板（⌘V 粘贴）"
+          } else {
+            listen(injector, result, scene: scope)
+          }
         } else if copyTrial {
           let board = NSPasteboard.general
           board.clearContents()

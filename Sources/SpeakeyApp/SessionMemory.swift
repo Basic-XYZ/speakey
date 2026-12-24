@@ -91,7 +91,7 @@ extension Session {
   func resolve(_ term: Term, confirm: Bool) {
     if learned?.id == term.id {
       learned = nil
-      if !demo { panel?.orderOut(nil) }
+      if !demo { panel?.hideIsland() }
     }
     if confirm { mutate { try await $0.confirm(term.id) } } else { deleteTerm(term.id) }
   }
@@ -119,11 +119,11 @@ extension Session {
         guard !Task.isCancelled, idle, found.pending else { return }
         learned = found
         if panel == nil { panel = FloatingHUDPanel(self) }
-        panel?.displayIsland()
+        panel?.displayIsland(interactive: true)
         try? await Task.sleep(for: .milliseconds(2500))
         if learned?.id == found.id {
           learned = nil
-          if idle { panel?.orderOut(nil) }
+          if idle { panel?.hideIsland() }
         }
       } catch { notice = error.localizedDescription }
     }

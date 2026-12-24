@@ -39,6 +39,7 @@ struct MainConsoleView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
           }.padding(.leading, 190).padding(.trailing, 24)
+            .allowsHitTesting(!s.notice.isEmpty)
             .animation(.spring(duration: 0.32, bounce: 0.16), value: s.toast.revision)
         }
     }.frame(minWidth: 760, minHeight: 650).background {

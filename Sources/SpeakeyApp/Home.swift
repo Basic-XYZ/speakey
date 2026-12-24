@@ -6,9 +6,8 @@ struct Home: View {
   var p: Palette { s.palette }
   var stats: VoiceProgression { s.progression }
   var body: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack { status }.fixedSize()
-      VStack(alignment: .leading) { status }
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) { status }.padding(.vertical, 2)
     }
     hero
       .task {
@@ -27,15 +26,33 @@ struct Home: View {
         "今日字数", stats.todayChars.formatted() + " 字",
         stats.todaySeconds > 0 ? String(format: "打字速度的 %.1f 倍", stats.speedRatio) : "开口后对比语速")
       metric("累计省时", stats.savedMinutes.formatted() + " 分钟", "按每分钟打字 200 字")
-      metric("个人词库", "\(s.terms.filter { !$0.pending }.count) 条", "累计纠偏 \(stats.corrections) 次")
+      Button {
+        s.page = 2
+      } label: {
+        metric("个人词库", "\(s.terms.filter { !$0.pending }.count) 条", "累计纠偏 \(stats.corrections) 次")
+      }.buttonStyle(.plain)
     }
     trial
   }
   @ViewBuilder var status: some View {
-    Label(s.prefs.service.rawValue, systemImage: "waveform").chip(p)
+    Button {
+      s.page = 3
+    } label: {
+      Label(s.prefs.service.rawValue, systemImage: "waveform")
+    }.chip(p)
     let model = s.prefs.models.first { $0.id == s.prefs.main }?.model
-    Label(s.prefs.polishing ? model ?? s.prefs.main : "润色已关闭", systemImage: "sparkles").chip(p)
-    Label(s.prefs.keyName + (s.global ? " · 全局监听中" : " · 全局暂停"), systemImage: "keyboard").chip(p)
+    Button {
+      s.page = 3
+    } label: {
+      Label(s.prefs.polishing ? model ?? s.prefs.main : "润色已关闭", systemImage: "sparkles")
+    }.chip(p)
+    Button {
+      s.monitor.refresh()
+      let mode = s.prefs.effectiveTriggerMode.rawValue
+      s.notice = "\(s.prefs.keyName) · \(mode) · \(s.hotkeyStatus.rawValue)"
+    } label: {
+      Label(s.prefs.keyName + (s.global ? " · 全局监听中" : " · 全局暂停"), systemImage: "keyboard")
+    }.chip(p)
   }
   var checkIn: String {
     if stats.checkedInToday { return "✓ 今日已打卡 · 连续 \(stats.streakDays) 天" }
@@ -142,7 +159,12 @@ struct Home: View {
         RoundedRectangle(cornerRadius: 9).strokeBorder(
           p.line.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
       if let latest = s.latest {
-        Text("最近一次 · " + latest.result).lineLimit(1).foregroundStyle(p.sub)
+        Button {
+          s.page = 1
+        } label: {
+          Text("最近一次 · " + latest.result).lineLimit(1).foregroundStyle(p.sub)
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
       }
     }.card(p)
   }

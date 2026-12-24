@@ -117,6 +117,7 @@ struct HotkeyBinding: Equatable {
 }
 
 @MainActor public final class HotkeyMonitor {
+  public nonisolated static let syntheticEventMarker: Int64 = 0x5350_4B59 // "SPKY"
   public static let keys: [UInt16: String] = [
     63: "Fn", 58: "左 ⌥", 61: "右 ⌥", 55: "左 ⌘", 54: "右 ⌘", 59: "左 ⌃", 62: "右 ⌃", 56: "左 ⇧",
     60: "右 ⇧",
@@ -290,6 +291,9 @@ struct HotkeyBinding: Equatable {
   }
 
   private func consume(_ type: CGEventType, _ event: CGEvent, global: Bool) {
+    guard event.getIntegerValueField(.eventSourceUserData) != Self.syntheticEventMarker else {
+      return
+    }
     guard let binding,
       let code = UInt16(exactly: event.getIntegerValueField(.keyboardEventKeycode))
     else { return }
