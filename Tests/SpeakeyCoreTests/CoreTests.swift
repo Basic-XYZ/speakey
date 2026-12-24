@@ -5,7 +5,10 @@ import Testing
 
 @Test func coolNeutrals() {
   for t in [SpeakeyTheme.dark, .light] {
-    for rgb in [t.base, t.side, t.card, t.raised, t.text, t.secondary, t.muted, t.border] {
+    for rgb in [
+      t.base, t.side, t.card, t.raised, t.text, t.secondary, t.muted, t.border, t.accent,
+      t.accentInk, t.input,
+    ] {
       #expect(rgb >> 16 <= (rgb >> 8 & 255))
       #expect((rgb >> 8 & 255) <= (rgb & 255))
     }
@@ -14,8 +17,24 @@ import Testing
   #expect(SpeakeyTheme.light.base == 0xF4F6FA)
 }
 @Test func monochromeContrast() {
-  #expect(SpeakeyTheme.dark.accent == 0xE2E8F0)
+  #expect(SpeakeyTheme.dark.accent == 0xF1F5F9)
   #expect(SpeakeyTheme.light.accent == 0x0F172A)
+  #expect(SpeakeyTheme.dark.accentInk == 0x090B0F)
+  #expect(SpeakeyTheme.light.accentInk == 0xFFFFFF)
+  #expect(SpeakeyTheme.dark.input == 0x0C0F15)
+  #expect(SpeakeyTheme.light.input == 0xF3F5F9)
+  func luminance(_ rgb: Int) -> Double {
+    func linear(_ shift: Int) -> Double {
+      let v = Double(rgb >> shift & 255) / 255
+      return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+  }
+  for theme in [SpeakeyTheme.dark, .light] {
+    let a = luminance(theme.accent)
+    let b = luminance(theme.accentInk)
+    #expect((max(a, b) + 0.05) / (min(a, b) + 0.05) > 16)
+  }
   #expect(SpeakeyTheme.dark.accent > SpeakeyTheme.dark.raised)
   #expect(SpeakeyTheme.light.accent < SpeakeyTheme.light.side)
 }
@@ -168,4 +187,22 @@ private struct Disconnected: ASRProvider {
   #expect(config.account != primary.account)
   config.base = "https://user:pass@example.org/v1"
   #expect(config.endpoint == nil)
+}
+
+@Test func toastResetAndDismiss() {
+  let start = ContinuousClock.now
+  var state = ToastState()
+  state.show("已保存", at: start)
+  let initial = state.revision
+  state.expire(initial, at: start.advanced(by: .milliseconds(2599)))
+  #expect(state.message == "已保存")
+  state.show("已保存", at: start.advanced(by: .seconds(1)))
+  let renewed = state.revision
+  state.expire(initial, at: start.advanced(by: .seconds(5)))
+  #expect(state.message == "已保存")
+  state.expire(renewed, at: start.advanced(by: .milliseconds(3600)))
+  #expect(state.message.isEmpty && state.deadline == nil)
+  state.show("提示", at: start)
+  state.show("", at: start)
+  #expect(state.message.isEmpty && state.deadline == nil)
 }

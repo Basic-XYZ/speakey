@@ -23,9 +23,8 @@ struct Home: View {
         Button {
           if s.idle { s.begin(inject: false) } else { s.stop() }
         } label: {
-          Label(s.idle ? "麦克风试说" : "结束试说", systemImage: s.idle ? "mic.fill" : "stop.fill").chip(
-            p, true)
-        }.disabled(s.demo || (!s.idle && !s.recording))
+          Label(s.idle ? "麦克风试说" : "结束试说", systemImage: s.idle ? "mic.fill" : "stop.fill")
+        }.chip(p, true).disabled(s.demo || (!s.idle && !s.recording))
           .padding(.trailing, 10)
       }
       HStack(spacing: 22) {

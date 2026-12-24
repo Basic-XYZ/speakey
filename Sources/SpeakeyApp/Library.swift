@@ -23,7 +23,7 @@ struct Lexicon: View {
     let rows = order.sorted(sample ? Examples.words : s.terms)
     let peak = max(1, rows.map(\.hits).max() ?? 1)
     HStack {
-      TextField("添加 Speakey 或 思微夫特 -> SwiftUI", text: $input).textFieldStyle(.plain).onSubmit(add)
+      TextField("添加 Speakey 或 思微夫特 -> SwiftUI", text: $input).speakeyInput(p).onSubmit(add)
       Picker("", selection: $scope) { ForEach(Scope.allCases, id: \.self) { Text($0.rawValue) } }
         .frame(width: 100)
       Button("＋ 添加", action: add).chip(p, true)
@@ -54,7 +54,7 @@ struct Lexicon: View {
             Button("确认") {
               s.resolve(term, confirm: true)
               order = .latest
-            }.foregroundStyle(p.accent)
+            }.chip(p, true)
           }
           Meter(ratio: Double(term.hits) / Double(peak), p: p)
             .frame(width: 42)
@@ -97,7 +97,7 @@ struct History: View {
       } : loaded
     HStack {
       Image(systemName: "magnifyingglass")
-      TextField("搜索原话或纠偏结果", text: $query).textFieldStyle(.plain)
+      TextField("搜索原话或纠偏结果", text: $query).speakeyInput(s.palette)
       Text(sample ? "示例记录" : "本地记录").foregroundStyle(s.palette.sub)
     }.card(s.palette)
     HStack {

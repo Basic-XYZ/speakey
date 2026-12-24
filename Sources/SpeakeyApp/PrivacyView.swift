@@ -35,8 +35,9 @@ struct PrivacyView: View {
           set: {
             s.prefs.excluded = $0
             s.configureContext()
-          }))
-    }.toggleStyle(.switch).card(s.palette)
+          })
+      ).speakeyInput(s.palette)
+    }.card(s.palette)
   }
 }
 struct StyleEditor: View {
@@ -45,10 +46,11 @@ struct StyleEditor: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(style.apps).bold()
-      TextField("风格要求", text: $style.instruction, axis: .vertical).lineLimit(2...4)
+      TextField("风格要求", text: $style.instruction, axis: .vertical).lineLimit(2...4).speakeyInput(
+        s.palette)
       Toggle("省略句号", isOn: $style.omitTrailingPeriod)
       Toggle("保留代码", isOn: $style.preserveCodeTokens)
-      Button("保存") { s.saveStyle(style) }.chip(s.palette)
+      Button("保存") { s.saveStyle(style) }.chip(s.palette, true)
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
 }

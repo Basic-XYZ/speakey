@@ -33,7 +33,21 @@ struct Preferences: Codable {
     }
   }
   var page = 0
-  var notice = ""
+  private(set) var toast = ToastState()
+  @ObservationIgnored private var dismissToast: Task<Void, Never>?
+  var notice: String {
+    get { toast.message }
+    set {
+      dismissToast?.cancel()
+      toast.show(newValue)
+      guard let deadline = toast.deadline else { return }
+      let ticket = toast.revision
+      dismissToast = Task { [weak self] in
+        do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+        self?.toast.expire(ticket)
+      }
+    }
+  }
   var global = false
   var phase: Phase?
   var demo = false

@@ -7,12 +7,6 @@ extension View {
       p.card, in: RoundedRectangle(cornerRadius: 16)
     ).overlay(RoundedRectangle(cornerRadius: 16).stroke(p.line))
   }
-  func chip(_ p: Palette, _ selected: Bool = false) -> some View {
-    font(.system(size: 12, weight: .medium)).foregroundStyle(selected ? p.accent : p.sub).padding(
-      .horizontal, 11
-    ).padding(.vertical, 7).background(p.raised, in: Capsule()).overlay(
-      Capsule().stroke(selected ? p.accent.opacity(0.55) : p.line))
-  }
 }
 struct MainConsoleView: View {
   @Bindable var s: Session
@@ -28,13 +22,6 @@ struct MainConsoleView: View {
           Text(pages[s.page]).font(.system(size: 25, weight: .bold))
           Spacer()
         }
-        if !s.notice.isEmpty {
-          HStack {
-            Text(s.notice)
-            Spacer()
-            Button("关闭") { s.notice = "" }
-          }.chip(p)
-        }
         GeometryReader { geo in
           ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -48,9 +35,19 @@ struct MainConsoleView: View {
           }.scrollIndicators(.hidden)
         }
       }.padding(.horizontal, 26).padding(.top, 34)
+        .overlay(alignment: .top) {
+          ZStack {
+            if !s.notice.isEmpty {
+              FloatingToast(message: s.notice, p: p) { s.notice = "" }.id(s.toast.revision)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+          }.padding(.horizontal, 126)
+            .animation(.spring(duration: 0.32, bounce: 0.16), value: s.toast.revision)
+        }
     }.frame(minWidth: 760, minHeight: 650).background(p.base).foregroundStyle(p.ink).buttonStyle(
       .plain
-    ).tint(p.accent).preferredColorScheme(s.prefs.light ? .light : .dark)
+    ).focusEffectDisabled().toggleStyle(SpeakeySwitch(p: p)).tint(p.accent).preferredColorScheme(
+      s.prefs.light ? .light : .dark)
   }
   var sidebar: some View {
     VStack(alignment: .leading, spacing: 9) {
@@ -70,12 +67,12 @@ struct MainConsoleView: View {
             Image(systemName: symbols[i]).frame(width: 20)
             Text(pages[i])
             Spacer()
-            if i == s.page { Circle().fill(p.accent).frame(width: 5, height: 5) }
-          }.font(.system(size: 14, weight: .medium)).padding(12).foregroundStyle(
-            i == s.page ? p.ink : p.sub
-          ).background(i == s.page ? p.raised : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+          }.font(.system(size: 14, weight: i == s.page ? .bold : .medium)).padding(12)
+            .foregroundStyle(
+              i == s.page ? p.accentInk : p.sub
+            ).background(i == s.page ? p.accent : Color.clear, in: Capsule())
             .contentShape(Rectangle())
-        }
+        }.focusEffectDisabled().accessibilityAddTraits(i == s.page ? .isSelected : [])
       }
       Spacer()
       HStack(spacing: 4) {
@@ -86,12 +83,14 @@ struct MainConsoleView: View {
             Label(light ? "亮色" : "暗色", systemImage: light ? "sun.max" : "moon").font(
               .caption.weight(.medium)
             )
-            .foregroundStyle(s.prefs.light == light ? p.accent : p.sub).frame(maxWidth: .infinity)
+            .foregroundStyle(s.prefs.light == light ? p.accentInk : p.sub).frame(
+              maxWidth: .infinity
+            )
             .padding(.vertical, 7).background(
-              s.prefs.light == light ? p.raised : Color.clear, in: RoundedRectangle(cornerRadius: 8)
+              s.prefs.light == light ? p.accent : Color.clear, in: RoundedRectangle(cornerRadius: 8)
             )
             .contentShape(Rectangle())
-          }.accessibilityAddTraits(s.prefs.light == light ? .isSelected : [])
+          }.focusEffectDisabled().accessibilityAddTraits(s.prefs.light == light ? .isSelected : [])
         }
       }.padding(4).background(p.base, in: RoundedRectangle(cornerRadius: 11))
       VStack(alignment: .leading, spacing: 10) {

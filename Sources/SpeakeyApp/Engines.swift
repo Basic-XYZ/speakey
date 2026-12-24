@@ -26,14 +26,20 @@ struct Engines: View {
             SecretField(s: s, label: "Token", account: "seed.token")
             Text("自动使用已确认的场景词库").font(.caption).foregroundStyle(p.sub)
           } else {
-            Picker("识别模型", selection: $s.prefs.service) {
-              Text("Fun-ASR").tag(SpeechService.fun)
-              Text("Qwen-ASR").tag(SpeechService.qwen)
-            }.pickerStyle(.segmented)
+            FormRow(title: "识别模型") {
+              ForEach([SpeechService.fun, .qwen], id: \.self) { service in
+                Button(service.rawValue) { s.prefs.service = service }.chip(
+                  p, s.prefs.service == service)
+              }
+            }
             SecretField(s: s, label: "API Key", account: "ali")
-            TextField("北京 Workspace ID（经典域名可留空）", text: $s.prefs.workspace)
+            FormRow(title: "Workspace") {
+              TextField("北京 Workspace ID（经典域名可留空）", text: $s.prefs.workspace).speakeyInput(p)
+            }
             if type == .fun {
-              TextField("热词表 vocabulary_id（可选）", text: $s.prefs.vocabulary)
+              FormRow(title: "热词表") {
+                TextField("vocabulary_id（可选）", text: $s.prefs.vocabulary).speakeyInput(p)
+              }
             } else {
               Text("识别后在本机应用已确认的错词映射").foregroundStyle(p.sub)
             }
@@ -60,18 +66,22 @@ struct Engines: View {
           Button {
             selected = i
           } label: {
-            Text(s.prefs.models[i].id).frame(maxWidth: .infinity).padding(10).foregroundStyle(
-              i == selected ? p.accent : p.sub
-            ).background(p.raised, in: RoundedRectangle(cornerRadius: 9)).overlay(
-              RoundedRectangle(cornerRadius: 9).stroke(i == selected ? p.accent : p.line))
-          }
+            Text(s.prefs.models[i].id).fontWeight(i == selected ? .semibold : .medium).frame(
+              maxWidth: .infinity
+            ).padding(10)
+              .foregroundStyle(i == selected ? p.accentInk : p.sub)
+              .background(
+                i == selected ? p.accent : p.raised, in: RoundedRectangle(cornerRadius: 10)
+              )
+              .contentShape(Rectangle())
+          }.focusEffectDisabled().accessibilityAddTraits(i == selected ? .isSelected : [])
         }
       }
       ModelEditor(s: s, config: $s.prefs.models[selected]).id(selected)
       Toggle(
         "短句无口癖时直接输出",
         isOn: Binding(get: { s.prefs.threshold > 0 }, set: { s.prefs.threshold = $0 ? 25 : 0 })
-      ).toggleStyle(.switch)
+      )
       if s.prefs.threshold > 0 {
         Stepper("最多 \(s.prefs.threshold) 字 · 跳过润色", value: $s.prefs.threshold, in: 1...100)
       }
@@ -100,10 +110,13 @@ struct ModelEditor: View {
       Picker("协议", selection: $config.wire) {
         ForEach(Wire.allCases, id: \.self) { Text($0.rawValue) }
       }.disabled(config.id != "自定义中转站")
-      LabeledContent("Base URL") {
-        TextField("https://…/v1", text: $config.base).disabled(config.id != "自定义中转站")
+      FormRow(title: "Base URL") {
+        TextField("https://…/v1", text: $config.base).speakeyInput(s.palette).disabled(
+          config.id != "自定义中转站")
       }
-      LabeledContent("Model ID") { TextField("传入完整模型或推理接入点 ID", text: $config.model) }
+      FormRow(title: "Model ID") {
+        TextField("传入完整模型或推理接入点 ID", text: $config.model).speakeyInput(s.palette)
+      }
       SecretField(s: s, label: "API Key", account: config.account).id(config.account).disabled(
         config.endpoint == nil)
       if config.endpoint == nil {
@@ -116,16 +129,16 @@ struct SecretField: View {
   let s: Session, label: String, account: String
   @State var secret = ""
   var body: some View {
-    HStack {
-      Text(label).frame(width: 66, alignment: .leading)
-      SecureField("仅存入 macOS 钥匙串 · 留空保留原值", text: $secret)
+    FormRow(title: label) {
+      SecureField("仅存入 macOS 钥匙串 · 留空保留原值", text: $secret).speakeyInput(s.palette)
       Button("保存") {
         do {
           try s.keys.set(account, secret)
           secret = ""
           s.notice = label + " 已保存"
         } catch { s.notice = error.localizedDescription }
-      }.disabled(secret.isEmpty)
+      }.chip(s.palette, true).disabled(
+        secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
   }
 }

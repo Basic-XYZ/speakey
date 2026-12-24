@@ -76,7 +76,7 @@ struct OfflineSettings: View {
           "HTTPS 镜像目录，留空使用固定版本",
           text: Binding(
             get: { s.prefs.mirror ?? "" }, set: { s.prefs.mirror = $0.isEmpty ? nil : $0 })
-        ).disabled(s.managing)
+        ).speakeyInput(s.palette).disabled(s.managing)
         HStack {
           Text(s.prefs.adapterPath ?? "未选择本地适配器").lineLimit(1).truncationMode(.middle)
           Spacer()
@@ -91,7 +91,7 @@ struct OfflineSettings: View {
                 s.notice = "请选择可执行的本地适配器"
               }
             }
-          }
+          }.chip(s.palette, true)
           if s.prefs.adapterPath != nil { Button("清除") { s.prefs.adapterPath = nil } }
         }
         Text("适配器会收到本次录音。只选择可信、仅本机运行的程序。").font(.caption)
@@ -109,6 +109,6 @@ struct OfflineSettings: View {
             s.prefs.sounds = $0
             if !$0 { s.sound.silence() }
           }))
-    }.toggleStyle(.switch).card(s.palette)
+    }.card(s.palette)
   }
 }

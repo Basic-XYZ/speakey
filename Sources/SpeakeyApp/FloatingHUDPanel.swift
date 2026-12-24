@@ -9,7 +9,7 @@ extension Color {
   }
 }
 struct Palette {
-  let base, side, card, raised, ink, sub, line, accent: Color
+  let base, side, card, raised, ink, sub, line, accent, accentInk, input: Color
   init(_ prefs: Preferences) {
     let t = prefs.light ? SpeakeyTheme.light : .dark
     base = Color(rgb: t.base)
@@ -20,6 +20,8 @@ struct Palette {
     sub = Color(rgb: t.secondary)
     line = Color(rgb: t.border).opacity(0.11)
     accent = Color(rgb: t.accent)
+    accentInk = Color(rgb: t.accentInk)
+    input = Color(rgb: t.input)
   }
 }
 struct AcousticMatrixView: View {
@@ -70,7 +72,7 @@ struct AutoLearnToastView: View {
     HStack {
       Image(systemName: "sparkles")
       Text((session.demo ? "示例 · " : "学到新词 · ") + term.word).lineLimit(1)
-      Button("确认") { session.resolve(term, confirm: true) }.foregroundStyle(session.palette.accent)
+      Button("确认") { session.resolve(term, confirm: true) }.chip(session.palette, true)
       Button("撤销") { session.resolve(term, confirm: false) }.foregroundStyle(session.palette.accent)
     }
     .padding(12).background(session.palette.raised, in: Capsule())
@@ -108,7 +110,9 @@ struct Island: View {
             .background(p.card, in: Capsule())
         }
       }
-    }.foregroundStyle(p.ink).buttonStyle(.plain).scaleEffect(visible ? 1 : 0.65).opacity(
+    }.foregroundStyle(p.ink).buttonStyle(.plain).focusEffectDisabled().tint(p.accent).scaleEffect(
+      visible ? 1 : 0.65
+    ).opacity(
       visible ? 1 : 0
     )
     .offset(y: mode == .injected ? -7 : 0).animation(
