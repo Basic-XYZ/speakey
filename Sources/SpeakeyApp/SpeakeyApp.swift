@@ -2,17 +2,25 @@ import SpeakeyCore
 import SwiftUI
 
 @main struct SpeakeyApp: App {
-  @State var session = Session()
+  @NSApplicationDelegateAdaptor(AppLaunchGuard.self) private var delegate
+  @State var session: Session
+  init() {
+    AppLaunchGuard.enter()
+    _session = State(initialValue: Session())
+  }
   @Environment(\.openWindow) var openWindow
   var body: some Scene {
     Window("快语 Speakey", id: "console") {
-      MainConsoleView(s: session).onAppear { session.install() }
-        .onReceive(
-          NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-        ) { _ in if session.idle { session.install() } }
-        .onReceive(
-          NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-        ) { _ in session.ducker.restore() }
+      MainConsoleView(s: session).onAppear {
+        session.install()
+        delegate.reopen = { openWindow(id: "console") }
+      }
+      .onReceive(
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+      ) { _ in if session.idle { session.install() } }
+      .onReceive(
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+      ) { _ in session.ducker.restore() }
     }.defaultSize(width: 1100, height: 790).windowStyle(.hiddenTitleBar)
     MenuBarExtra("Speakey", systemImage: "waveform") {
       Button("打开快语 Speakey") {
