@@ -33,8 +33,34 @@ public struct Term: Identifiable, Codable, Sendable {
       $0.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     guard parts.count <= 2, !parts.contains(""), let last = parts.last else { return nil }
-    source = parts.count == 2 ? parts.first : nil
-    word = last
+    self.init(
+      source: parts.count == 2 ? parts.first : nil, word: last, scope: scope, hits: hits,
+      created: created, pending: pending)
+  }
+
+  public static func manualEntries(
+    correct: String, wrong: String, scope: Scope = .ALL, created: Date = Date()
+  ) -> [Term] {
+    let word = correct.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !word.isEmpty else { return [] }
+    var seen: Set<String> = [word.lowercased()]
+    var entries = [Term]()
+    for part in wrong.split(whereSeparator: { $0.isNewline || ",，、".contains($0) }) {
+      let source = part.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !source.isEmpty, seen.insert(source.lowercased()).inserted else { continue }
+      entries.append(Term(source: source, word: word, scope: scope, created: created))
+    }
+    if entries.isEmpty {
+      entries.append(Term(source: nil, word: word, scope: scope, created: created))
+    }
+    return entries
+  }
+
+  init(
+    source: String?, word: String, scope: Scope, hits: Int = 0, created: Date, pending: Bool = false
+  ) {
+    self.source = source
+    self.word = word
     self.scope = scope
     self.hits = hits
     self.created = created

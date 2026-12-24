@@ -58,6 +58,13 @@ extension Session {
     terms = all
     indexes = updated
   }
+  func saveManual(_ entries: [Term]) async throws -> SaveBatchResult {
+    guard let database else { throw MemoryError.invalid }
+    let result = try await database.saveManual(entries)
+    try await refreshTerms(database)
+    return result
+  }
+
   func mutate(_ action: @escaping @Sendable (MemoryStore) async throws -> Void) {
     guard let database else {
       notice = "记忆库尚未就绪"

@@ -122,6 +122,10 @@ private final class Database {
   ]
 }
 
+public struct SaveBatchResult: Sendable, Equatable {
+  public let added: Int, skipped: Int
+}
+
 public actor MemoryStore {
   private let db: Database
   public init(path: String = ":memory:") throws { db = try Database(path) }
@@ -139,11 +143,13 @@ public actor MemoryStore {
   private func decode(_ row: [String]) throws -> Term {
     guard let scope = Scope(rawValue: row[5]), let id = UUID(uuidString: row[0]),
       let origin = Origin(rawValue: row[6]), let hits = Int(row[8]),
-      var term = Term(row[2], scope, hits: hits, created: Date(ms: row[9]), pending: row[7] == "1")
+      !row[2].isEmpty
     else { throw MemoryError.invalid }
+    var term = Term(
+      source: row[1].isEmpty ? nil : row[1], word: row[2], scope: scope, hits: hits,
+      created: Date(ms: row[9]), pending: row[7] == "1")
     term.id = id
     term.origin = origin
-    term.source = row[1].isEmpty ? nil : row[1]
     term.lastHit = row[10] == "0" ? nil : Date(ms: row[10])
     return term
   }
@@ -154,17 +160,38 @@ public actor MemoryStore {
     ).map(decode)
     return order?.sorted(all) ?? all
   }
-  public func save(_ t: Term) throws {
+  private func termValues(_ t: Term) -> [String?] {
     let sound = PhoneticIndexer(t.source ?? t.word)
+    return [
+      t.id.uuidString, t.source, t.word, sound.normal, sound.fuzzy, t.scope.rawValue,
+      t.origin.rawValue, t.pending.bit, String(t.hits), t.created.ms, t.lastHit?.ms ?? "0",
+    ]
+  }
+
+  public func saveManual(_ terms: [Term]) throws -> SaveBatchResult {
+    try db.transaction {
+      var added = 0
+      for term in terms {
+        guard term.origin == .manual, !term.pending, !term.word.isEmpty else {
+          throw MemoryError.invalid
+        }
+        try db.run(
+          """
+          INSERT INTO terms VALUES(?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(scope,lower(coalesce(source,word))) DO NOTHING
+          """, termValues(term))
+        added += Int(sqlite3_changes(db.db))
+      }
+      return SaveBatchResult(added: added, skipped: terms.count - added)
+    }
+  }
+
+  public func save(_ t: Term) throws {
     try db.run(
       """
       INSERT INTO terms VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       source=excluded.source,word=excluded.word,norm_pinyin=excluded.norm_pinyin,fuzzy_pinyin=excluded.fuzzy_pinyin,scope=excluded.scope,pending=excluded.pending
-      """,
-      [
-        t.id.uuidString, t.source, t.word, sound.normal, sound.fuzzy, t.scope.rawValue,
-        t.origin.rawValue, t.pending.bit, String(t.hits), t.created.ms, t.lastHit?.ms ?? "0",
-      ])
+      """, termValues(t))
   }
   public func confirm(_ id: UUID) throws {
     try db.run("UPDATE terms SET pending=0 WHERE id=?", [id.uuidString])

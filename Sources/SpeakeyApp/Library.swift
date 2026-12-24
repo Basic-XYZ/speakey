@@ -4,37 +4,41 @@ import SwiftUI
 struct Lexicon: View {
   @Bindable var s: Session
   let wide: Bool
-  @State var input = ""
+  @State private var showingAdd = false
+  @State private var saved: SaveBatchResult?
   @State var order = Order.hot
   var p: Palette { s.palette }
-  func add() {
-    guard let term = Term(input, .ALL) else {
-      s.notice = "请填写词条，或输入 错词 -> 正词"
-      return
+  private func reportSaved() {
+    guard let saved else { return }
+    self.saved = nil
+    if saved.added == 0 {
+      s.notice = "词条已存在，未重复添加"
+    } else if saved.skipped == 0 {
+      s.notice = "已添加 \(saved.added) 条词条"
+    } else {
+      s.notice = "已添加 \(saved.added) 条，跳过 \(saved.skipped) 条重复"
     }
-    s.mutate { try await $0.save(term) }
-    input = ""
-    order = .latest
-    s.notice = ""
   }
   var body: some View {
     let rows = order.sorted(s.terms)
     let peak = max(1, rows.map(\.hits).max() ?? 1)
-    HStack {
-      TextField("常用词，或 错词 -> 正词", text: $input).speakeyInput(p).onSubmit(add)
-      Button("＋ 添加", action: add).chip(p, true)
-    }.card(p)
     HStack {
       ForEach(Order.allCases, id: \.self) { item in
         Button(item.rawValue) { order = item }.chip(p, item == order)
       }
       Spacer()
       Text("\(rows.count) 条").foregroundStyle(p.sub)
+      Button("＋ 添加词条") { showingAdd = true }.chip(p, true).disabled(!s.ready)
+    }.sheet(isPresented: $showingAdd, onDismiss: reportSaved) {
+      ManualTermSheet(s: s) { result in
+        saved = result
+        order = .latest
+      }
     }
     if rows.isEmpty {
       EmptyGuide(
         title: order == .pending ? "暂无待确认候选" : "从第一个专词开始",
-        detail: order == .pending ? "听写后手动改过的词，会在这里等你确认。" : "在上方添加人名、产品名或常用术语，所有应用都能用。", p: p)
+        detail: order == .pending ? "听写后手动改过的词，会在这里等你确认。" : "点击右上角「＋ 添加词条」，添加人名、产品名或常用术语。", p: p)
     } else {
       LazyVGrid(
         columns: Array(repeating: GridItem(.flexible(), spacing: 20), count: wide ? 2 : 1),
@@ -89,6 +93,91 @@ struct Lexicon: View {
     }.card(p)
   }
 }
+struct ManualTermSheet: View {
+  let s: Session
+  @State var correct = ""
+  @State var wrong = ""
+  let onSaved: (SaveBatchResult) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var saving = false
+  @State private var failure = ""
+  private var p: Palette { s.palette }
+
+  var body: some View {
+    let entries = Term.manualEntries(correct: correct, wrong: wrong)
+    VStack(alignment: .leading, spacing: 18) {
+      HStack(spacing: 12) {
+        Text("添加词条").font(.system(size: 23, weight: .black))
+        InkStamp(title: "LEXICON", p: p)
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        Text("正确的词").bold()
+        TextField("例如：SwiftUI、Claude、快语", text: $correct).speakeyInput(p).accessibilityLabel("正确的词")
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        Text("错误的词（选填，支持逗号分隔）").bold()
+        TextField("例如：思微夫特, 思威夫特，斯威夫特", text: $wrong).speakeyInput(p).accessibilityLabel("错误的词，选填")
+        Text("留空则作为专词加入；填写多个错词时用中英文逗号分隔，将分别生成替换规则。")
+          .font(.callout).foregroundStyle(p.sub).lineSpacing(3).fixedSize(
+            horizontal: false, vertical: true)
+      }
+      VStack(alignment: .leading, spacing: 9) {
+        HStack {
+          Text("词条预览").bold()
+          Spacer()
+          Text("\(entries.count) 条").font(.caption.bold()).foregroundStyle(p.sub)
+        }
+        if entries.isEmpty {
+          Text("填写正确的词后，在这里查看预览").foregroundStyle(p.sub).frame(height: 72)
+        } else {
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+              ForEach(entries.indices, id: \.self) { i in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                  if let source = entries[i].source {
+                    Text(source).foregroundStyle(p.sub)
+                    Image(systemName: "arrow.right").font(.caption.bold())
+                  }
+                  Text(entries[i].word).bold()
+                }.fixedSize(horizontal: false, vertical: true)
+              }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+          }.frame(height: 72)
+        }
+      }.card(p)
+      if !failure.isEmpty { Text(failure).font(.callout.bold()) }
+      HStack(spacing: 12) {
+        Spacer()
+        Button("取消") { dismiss() }.chip(p).keyboardShortcut(.cancelAction)
+        Button(saving ? "添加中…" : "确认添加") { submit() }
+          .chip(p, true).keyboardShortcut(.defaultAction).disabled(entries.isEmpty)
+      }
+    }.onSubmit { submit() }
+      .disabled(saving).interactiveDismissDisabled(saving)
+      .padding(26).frame(width: 464)
+      .background { ThemePaper(p: p).ignoresSafeArea() }
+      .foregroundStyle(p.ink).tint(p.accent).focusEffectDisabled()
+      .preferredColorScheme(s.prefs.lightAppearance ? .light : .dark)
+  }
+
+  private func submit() {
+    let entries = Term.manualEntries(correct: correct, wrong: wrong)
+    guard !saving, !entries.isEmpty else { return }
+    saving = true
+    failure = ""
+    Task {
+      do {
+        let result = try await s.saveManual(entries)
+        onSaved(result)
+        dismiss()
+      } catch {
+        failure = error.localizedDescription
+        saving = false
+      }
+    }
+  }
+}
+
 private struct EmptyGuide: View {
   let title: String, detail: String, p: Palette
   var body: some View {
