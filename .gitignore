@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+build/
+.DS_Store
+*.xcuserstate
+.env*
+*.pem
+*.p12
+*.sqlite*
+*.onnx
+*.gguf
+*.mlmodel*
+*.bin
+*.safetensors

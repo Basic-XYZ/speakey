@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=${1:-release}
+case "$mode" in debug|release) ;; *) echo 'usage: build-app.sh [debug|release]' >&2; exit 2;; esac
+swift build -c "$mode" --product Speakey
+bin=$(swift build -c "$mode" --show-bin-path)
+app=build/Speakey.app
+mkdir -p "$app/Contents/"{MacOS,Resources}
+install -m755 "$bin/Speakey" "$app/Contents/MacOS/Speakey"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Speakey</string>
+<key>CFBundleName</key><string>Speakey</string>
+<key>CFBundleDisplayName</key><string>快语 Speakey</string>
+<key>CFBundleIdentifier</key><string>app.speakey.mac</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSMicrophoneUsageDescription</key><string>试说或按住快捷键时录音，将语音发送到你选定的识别服务。</string>
+<key>NSAccessibilityUsageDescription</key><string>响应全局快捷键，将识别结果写入当前光标。</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict></plist>
+PLIST
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --sign - "$app"
+codesign --verify --strict --verbose "$app"
+echo "$PWD/$app"
