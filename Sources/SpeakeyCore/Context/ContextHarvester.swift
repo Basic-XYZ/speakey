@@ -47,7 +47,7 @@ public struct ContextSnapshot: Encodable, Sendable {
     self.identifiers = identifiers
     self.clipboard = clipboard
     var result = identifiers
-    for text in [windowTitle, nearby] + messages {
+    for text in [windowTitle, nearby] + messages + [clipboard ?? ""] {
       result += Patterns.matches(#"[A-Za-z][A-Za-z0-9_]{1,39}|[\x{4e00}-\x{9fff}]{2,8}"#, text)
     }
     keywords = Array(result.prefix(100))
@@ -136,10 +136,13 @@ enum Accessibility {
 }
 
 public struct ContextOptions: Equatable, Sendable {
-  public let chat: Bool, code: Bool, clipboard: Bool, deny: Set<String>
+  public let input: Bool, docs: Bool, chat: Bool, code: Bool, clipboard: Bool, deny: Set<String>
   public init(
-    chat: Bool = false, code: Bool = false, clipboard: Bool = false, deny: Set<String> = []
+    input: Bool = true, docs: Bool = false, chat: Bool = false, code: Bool = false,
+    clipboard: Bool = false, deny: Set<String> = []
   ) {
+    self.input = input
+    self.docs = docs
     self.chat = chat
     self.code = code
     self.clipboard = clipboard
@@ -176,7 +179,8 @@ public struct ContextOptions: Equatable, Sendable {
   }
   private func refresh() async {
     cache.expire(Date())
-    guard let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
+    guard options.input || options.docs || options.chat || options.code || options.clipboard,
+      let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
       id != Bundle.main.bundleIdentifier, AXIsProcessTrusted(),
       !Privacy.blocked(id, deny: options.deny)
     else {
@@ -230,18 +234,19 @@ public struct ContextOptions: Equatable, Sendable {
     guard let focus = Accessibility.element(app, kAXFocusedUIElementAttribute),
       Accessibility.safe(focus)
     else { return nil }
-    let near = Accessibility.nearby(focus)
-    let window = Accessibility.element(app, kAXFocusedWindowAttribute)
+    let near = options.input ? Accessibility.nearby(focus) : ""
+    let scope = Self.scope(id, name)
+    let screen = scope == .CODE ? options.code : scope == .CHAT ? options.chat : options.docs
+    let window = screen ? Accessibility.element(app, kAXFocusedWindowAttribute) : nil
     let raw = window.flatMap { Accessibility.value($0, kAXTitleAttribute) as? String } ?? ""
     let title = Privacy.sensitive(raw) ? "" : String(raw.prefix(160))
-    let scope = Self.scope(id, name)
     var messages = [String]()
     var tokens = [String]()
     var filename: String?
     var workspace: String?
-    if let window, scope == .CHAT && options.chat || scope == .CODE && options.code {
-      let visible = walk(window)
-      if scope == .CHAT {
+    if let window {
+      let visible = walk(window, excluding: options.input ? nil : focus)
+      if scope != .CODE {
         messages = Array(visible.suffix(5))
       } else {
         let names = title.components(separatedBy: CharacterSet(charactersIn: "—–|/")).map {
@@ -286,7 +291,9 @@ public struct ContextOptions: Equatable, Sendable {
     }
     return .DOCS
   }
-  private nonisolated static func walk(_ root: AXUIElement) -> [String] {
+  private nonisolated static func walk(_ root: AXUIElement, excluding focus: AXUIElement?)
+    -> [String]
+  {
     let deadline = ContinuousClock.now.advanced(by: .milliseconds(40))
     let end = deadline.advanced(by: .milliseconds(-5))
     var queue = [(root, 0)]
@@ -295,6 +302,7 @@ public struct ContextOptions: Equatable, Sendable {
     while index < queue.count && index < 120 && ContinuousClock.now < end {
       let (node, depth) = queue[index]
       index += 1
+      if let focus, CFEqual(node, focus) { continue }
       AXUIElementSetMessagingTimeout(node, 0.002)
       guard Accessibility.safe(node), ContinuousClock.now < end else { continue }
       if let role = Accessibility.value(node, kAXRoleAttribute) as? String,

@@ -4,6 +4,9 @@ import Speech
 
 public enum LocalMode: String, Sendable {
   case apple = "LOCAL · Apple 端侧"
+  case qwen = "LOCAL · Qwen3-ASR"
+  case paraformer = "LOCAL · Paraformer"
+  case whisper = "LOCAL · Whisper"
   case senseVoice = "LOCAL · SenseVoice"
 }
 public struct LocalOfflineASRProvider: ASRProvider {
@@ -30,11 +33,16 @@ public struct LocalOfflineASRProvider: ASRProvider {
   public var preferred: LocalMode {
     guard let model, let adapter, adapter.isFileURL,
       FileManager.default.isExecutableFile(atPath: adapter.path),
-      ["model.int8.onnx", "tokens.txt"].allSatisfy({
-        FileManager.default.isReadableFile(atPath: model.directory.appending(path: $0).path)
+      model.id.files.allSatisfy({
+        FileManager.default.isReadableFile(atPath: model.directory.appending(path: $0.name).path)
       })
     else { return .apple }
-    return .senseVoice
+    switch model.id {
+    case .senseVoice: return .senseVoice
+    case .qwen: return .qwen
+    case .paraformer: return .paraformer
+    case .whisper: return .whisper
+    }
   }
   public func transcribe(_ audio: AudioStream) async throws -> String {
     let mode = preferred
@@ -48,7 +56,7 @@ public struct LocalOfflineASRProvider: ASRProvider {
     }
     try Task.checkCancellation()
     guard !pcm.isEmpty, pcm.count % 2 == 0 else { throw SpeechError.silence }
-    if mode == .senseVoice, let model, let adapter {
+    if mode != .apple, let model, let adapter {
       do { return try await Self.run(adapter, model.directory, pcm) } catch {
         try Task.checkCancellation()
         await notify(.apple)

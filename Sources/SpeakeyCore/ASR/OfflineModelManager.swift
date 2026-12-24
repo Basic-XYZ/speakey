@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 
 public struct ModelMeta: Sendable, Equatable {
+  public var id: OfflineModelID = .senseVoice
   public let directory: URL
   public let bytes: Int64
 }
@@ -62,15 +63,17 @@ public actor OfflineModelManager {
   typealias Hash = @Sendable (URL) async throws -> String
   private let root: URL, files: [ModelFile], fetch: Fetch, digest: Hash,
     space: @Sendable (URL) throws -> Int64
-  private var target: URL { root.appending(path: "SenseVoice") }
+  private let modelID: OfflineModelID
+  private var target: URL { root.appending(path: modelID.rawValue) }
   private let fm = FileManager.default
   private var work: Task<ModelMeta, Error>?
   private var generation = UUID()
   public private(set) var state = ModelState.absent
   public private(set) var installed: ModelMeta?
-  public init() {
+  public init(id: OfflineModelID = .senseVoice) {
+    modelID = id
     root = URL.applicationSupportDirectory.appending(path: "Speakey/Models")
-    files = Self.manifest
+    files = id.files
     fetch = Self.fetchFile
     digest = Self.hash
     space = {
@@ -83,6 +86,7 @@ public actor OfflineModelManager {
     digest: @escaping Hash = OfflineModelManager.hash,
     space: @escaping @Sendable (URL) throws -> Int64 = { _ in Int64.max }
   ) {
+    modelID = .senseVoice
     self.root = root
     self.files = files
     self.fetch = fetch
@@ -133,7 +137,7 @@ public actor OfflineModelManager {
   private func install(_ source: String?, _ id: UUID) async throws -> ModelMeta {
     guard let source else {
       try await verify(target)
-      return ModelMeta(directory: target, bytes: bytes)
+      return ModelMeta(id: modelID, directory: target, bytes: bytes)
     }
     guard let base = URL(string: source), base.scheme == "https", base.host != nil,
       base.user == nil, base.password == nil, base.query == nil, base.fragment == nil
@@ -162,7 +166,7 @@ public actor OfflineModelManager {
     } else {
       try fm.moveItem(at: stage, to: target)
     }
-    return ModelMeta(directory: target, bytes: bytes)
+    return ModelMeta(id: modelID, directory: target, bytes: bytes)
   }
   private func run(_ source: String?) async throws {
     guard work == nil else { throw ModelError.busy }
@@ -194,7 +198,9 @@ public actor OfflineModelManager {
     guard fm.fileExists(atPath: target.path) else { return }
     try await run(nil)
   }
-  public func download(from source: String = source) async throws { try await run(source) }
+  public func download(from source: String? = nil) async throws {
+    try await run(source ?? modelID.source)
+  }
   public func cancel() { work?.cancel() }
   public func remove() throws {
     guard work == nil else { throw ModelError.busy }

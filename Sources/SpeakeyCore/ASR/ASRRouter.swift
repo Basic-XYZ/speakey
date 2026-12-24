@@ -36,7 +36,12 @@ public struct ASRRouter: ASRProvider {
         Int32(failure.code))
   }
   public func transcribe(_ audio: AudioStream) async throws -> String {
-    guard automatic else { return try await primary.transcribe(audio) }
+    try await recognize(audio, retainPCM: false).text
+  }
+  public func recognize(_ audio: AudioStream, retainPCM: Bool) async throws -> (
+    text: String, pcm: Data?
+  ) {
+    guard automatic || retainPCM else { return (try await primary.transcribe(audio), nil) }
     let (live, sink) = AudioStream.makeStream()
     return try await withThrowingTaskGroup(of: Event.self) { tasks in
       defer {
@@ -68,29 +73,33 @@ public struct ASRRouter: ASRProvider {
       tasks.addTask {
         do { return .recognized(try await primary.transcribe(live)) } catch {
           try Task.checkCancellation()
-          guard Self.recoverable(error) else { throw error }
+          guard automatic, Self.recoverable(error) else { throw error }
           sink.finish()
           return .disconnected
         }
       }
       var recording: Data?
       var disconnected = false
+      var transcript: String?
       while let event = try await tasks.next() {
         switch event {
-        case .recognized(let result): return result
+        case .recognized(let result):
+          if !retainPCM { return (result, nil) }
+          transcript = result
         case .captured(let data): recording = data
         case .disconnected:
           guard local != nil else { throw SpeechError.offline }
           disconnected = true
           await takeover()
         }
+        if let transcript, let recording { return (transcript, recording) }
         if disconnected, let recording, let local {
           try Task.checkCancellation()
           let replay = AudioStream { stream in
             stream.yield(recording)
             stream.finish()
           }
-          return try await local.transcribe(replay)
+          return (try await local.transcribe(replay), retainPCM ? recording : nil)
         }
       }
       throw CancellationError()

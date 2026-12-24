@@ -83,6 +83,17 @@ public struct LLMCorrectionClient: Sendable {
       return try await run(text, fallback, style)
     }
   }
+  public static func localModels() async -> Set<String> {
+    let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    defer { session.invalidateAndCancel() }
+    let request = URLRequest(
+      url: URL(string: "http://127.0.0.1:11434/api/tags")!, timeoutInterval: 1)
+    guard let (data, response) = try? await session.data(for: request),
+      (response as? HTTPURLResponse)?.statusCode == 200,
+      let entries = try? object(data)["models"] as? [JSON]
+    else { return [] }
+    return Set(entries.compactMap { $0["name"] as? String })
+  }
   public func probe(_ config: LLMProviderConfig) async throws -> Int {
     let start = Date()
     _ = try await run("连通测试", config, "")

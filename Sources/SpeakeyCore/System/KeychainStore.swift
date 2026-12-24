@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import LocalAuthentication
 
 public struct KeychainStore: Sendable {
   private let service: String
@@ -14,7 +15,19 @@ public struct KeychainStore: Sendable {
     if status != errSecSuccess { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
   }
   public func read(_ name: String) throws -> String? {
+    try read(name, interactive: true)
+  }
+  public func configured(_ name: String) -> Bool {
+    guard let value = try? read(name, interactive: false) else { return false }
+    return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+  private func read(_ name: String, interactive: Bool) throws -> String? {
     var q = query(name)
+    if !interactive {
+      let context = LAContext()
+      context.interactionNotAllowed = true
+      q[kSecUseAuthenticationContext as String] = context
+    }
     q[kSecReturnData as String] = true
     var item: CFTypeRef?
     let s = SecItemCopyMatching(q as CFDictionary, &item)
