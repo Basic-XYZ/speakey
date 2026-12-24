@@ -10,7 +10,10 @@ let build = root.appending(path: "build")
 let resources = root.appending(path: "Resources")
 let set = build.appending(path: "AppIcon.iconset")
 let fm = FileManager.default
-for url in [resources, set] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
+let icons = resources.appending(path: "ThemeIcons")
+for url in [resources, set, icons] {
+  try fm.createDirectory(at: url, withIntermediateDirectories: true)
+}
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 func color(_ hex: Int, _ alpha: CGFloat = 1) -> CGColor {
   CGColor(
@@ -24,53 +27,78 @@ func canvas(_ size: Int) -> CGContext {
     data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: space,
     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
 }
-let input = resources.appending(path: "icon-sk-source.png")
-guard let src = CGImageSourceCreateWithURL(input as CFURL, nil),
-  let image = CGImageSourceCreateImageAtIndex(src, 0, nil), image.width == image.height
-else { throw CocoaError(.fileReadCorruptFile) }
-let side = image.width
-let master = canvas(side)
-master.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
-let rgba = master.data!.assumingMemoryBound(to: UInt8.self)
-// Flood only the light area reachable from the canvas edge. Dark ink separates
-// the white SK lettering and interior halftones from the exterior matte.
-var visited = [Bool](repeating: false, count: side * side)
-var queue = [0]
-visited[0] = true
-while let index = queue.popLast() {
-  let x = index % side
-  let y = index / side
-  let offset = index * 4
-  let luma = Int(rgba[offset])
-  if luma <= 8 { continue }
-  // Undo white compositing on the antialiased black contour.
-  rgba[offset] = 0
-  rgba[offset + 1] = 0
-  rgba[offset + 2] = 0
-  rgba[offset + 3] = luma > 235 ? 0 : UInt8(255 - luma)
-  for next in [
-    x > 0 ? index - 1 : index, x + 1 < side ? index + 1 : index, y > 0 ? index - side : index,
-    y + 1 < side ? index + side : index,
-  ] where !visited[next] {
-    visited[next] = true
-    queue.append(next)
+func cutout(_ input: URL, monochrome: Bool = false) throws -> CGImage {
+  guard let src = CGImageSourceCreateWithURL(input as CFURL, nil),
+    let image = CGImageSourceCreateImageAtIndex(src, 0, nil), image.width == image.height
+  else { throw CocoaError(.fileReadCorruptFile) }
+  let side = image.width
+  let master = canvas(side)
+  master.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+  let rgba = master.data!.assumingMemoryBound(to: UInt8.self)
+  // Only the paper connected to the exterior is matte. The enclosed whites and
+  // textured lettering stay opaque, including the cream strokes on soft vinyl.
+  var visited = [Bool](repeating: false, count: side * side)
+  var queue = [0]
+  var edge = [Int]()
+  visited[0] = true
+  func distance(_ index: Int) -> Int {
+    let k = index * 4
+    return 255 - min(Int(rgba[k]), Int(rgba[k + 1]), Int(rgba[k + 2]))
   }
+  while let index = queue.popLast() {
+    let x = index % side
+    let y = index / side
+    let k = index * 4
+    let luma = Int(rgba[k])
+    if monochrome {
+      if luma <= 8 { continue }
+      rgba[k + 3] = luma > 235 ? 0 : UInt8(255 - luma)
+    } else {
+      if distance(index) >= 20 {
+        edge.append(index)
+        continue
+      }
+      rgba[k + 3] = 0
+    }
+    rgba[k] = 0
+    rgba[k + 1] = 0
+    rgba[k + 2] = 0
+    for next in [
+      x > 0 ? index - 1 : index, x + 1 < side ? index + 1 : index, y > 0 ? index - side : index,
+      y + 1 < side ? index + side : index,
+    ] where !visited[next] {
+      visited[next] = true
+      queue.append(next)
+    }
+  }
+  // Estimate coverage only along the one-pixel outer contour, then subtract the
+  // white contribution from premultiplied RGB to avoid a light fringe in the Dock.
+  for i in edge where i >= side && i < side * (side - 1) {
+    let neighbors = [i - side, i + side, i - 1, i + 1].filter { !visited[$0] }
+    let ink = neighbors.map(distance).max() ?? distance(i)
+    let matte = max(0, 255 - distance(i) * 255 / ink)
+    if matte > 0 {
+      for c in 0..<4 { rgba[i * 4 + c] = UInt8(max(0, Int(rgba[i * 4 + c]) - matte)) }
+    }
+  }
+  var left = side
+  var right = 0
+  var top = side
+  var bottom = 0
+  for i in 0..<side * side where rgba[i * 4 + 3] > 127 {
+    left = min(left, i % side)
+    right = max(right, i % side)
+    top = min(top, i / side)
+    bottom = max(bottom, i / side)
+  }
+  let bounds = CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
+  guard bounds.width > CGFloat(side) * 0.8, bounds.width < CGFloat(side) * 0.95,
+    let artwork = master.makeImage()?.cropping(to: bounds.insetBy(dx: -2, dy: -2))
+  else { throw CocoaError(.fileReadCorruptFile) }
+  return artwork
 }
-var left = side
-var right = 0
-var top = side
-var bottom = 0
-for i in 0..<side * side where rgba[i * 4 + 3] > 127 {
-  left = min(left, i % side)
-  right = max(right, i % side)
-  top = min(top, i / side)
-  bottom = max(bottom, i / side)
-}
-let bounds = CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
-guard bounds.width > CGFloat(side) * 0.8, bounds.width < CGFloat(side) * 0.95,
-  let artwork = master.makeImage()?.cropping(to: bounds.insetBy(dx: -2, dy: -2))
-else { throw CocoaError(.fileReadCorruptFile) }
-func draw(_ size: Int) -> CGImage {
+let artwork = try cutout(resources.appending(path: "icon-sk-source.png"), monochrome: true)
+func draw(_ size: Int, _ artwork: CGImage = artwork) -> CGImage {
   let c = canvas(size)
   c.interpolationQuality = .high
   let width = CGFloat(size) * 0.824
@@ -103,6 +131,11 @@ func png(_ image: CGImage, _ url: URL) throws {
   else { throw CocoaError(.fileWriteUnknown) }
   CGImageDestinationAddImage(out, image, nil)
   guard CGImageDestinationFinalize(out) else { throw CocoaError(.fileWriteUnknown) }
+}
+try png(draw(512), icons.appending(path: "inkManga.png"))
+for id in ["risograph", "warmInk", "coloredPencil", "gouache", "softVinyl"] {
+  let cropped = try cutout(resources.appending(path: "themes/" + id + ".png"))
+  try png(draw(512, cropped), icons.appending(path: id + ".png"))
 }
 for pointSize in [16, 32, 128, 256, 512] {
   for factor in [1, 2] {
