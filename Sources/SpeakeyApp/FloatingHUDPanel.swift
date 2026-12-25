@@ -76,6 +76,8 @@ final class FloatingHUDPanel: NSPanel {
         x: 0, y: 0, width: ComicHUDMetrics.panelWidth, height: ComicHUDMetrics.panelHeight),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     isFloatingPanel = true
+    isRestorable = false
+    restorationClass = nil
     isOpaque = false
     hasShadow = false
     backgroundColor = .clear
