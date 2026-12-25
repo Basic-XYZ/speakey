@@ -70,13 +70,12 @@ extension Session {
 
   func configureContext() {
     listener?.cancel()
+    let screenOn = prefs.screenContext ?? true
     harvester.configure(
       ContextOptions(
-        input: prefs.inputContext ?? true, docs: prefs.screenContext ?? false,
-        chat: prefs.screenContext ?? styles.first { $0.scope == .CHAT }?.deepContextEnabled
-          ?? false,
-        code: prefs.screenContext ?? styles.first { $0.scope == .CODE }?.deepContextEnabled
-          ?? false,
+        input: prefs.inputContext ?? true, docs: screenOn,
+        chat: screenOn,
+        code: screenOn,
         clipboard: prefs.clipboard ?? false, deny: deny))
   }
 
@@ -174,7 +173,8 @@ extension Session {
   }
 
   func polish(
-    _ pass: Pass1Result, _ scene: Scope, reference: ContextSnapshot? = nil, words: [String] = [],
+    _ pass: Pass1Result, _ scene: Scope, reference: ContextSnapshot? = nil,
+    visitedSnapshots: [ContextSnapshot] = [], words: [String] = [],
     recentContext: [String] = [], force: Bool = false
   ) async throws -> String {
     guard prefs.polishing, let primary = prefs.models.first(where: { $0.id == prefs.main }) else {
@@ -187,7 +187,8 @@ extension Session {
     }
     let style = styles.first { $0.scope == scene }
     let request = CorrectionRequest(
-      pass: pass, snapshot: reference, style: style, words: words, recentContext: recentContext)
+      pass: pass, snapshot: reference, style: style, words: words,
+      recentContext: recentContext, visitedSnapshots: visitedSnapshots)
     let compact = CorrectionRequest.isCompactSingleClause(pass.text)
     let result = try await LLMCorrectionClient(store: keys).correct(
       request.xmlUserContent(), primary: primary,

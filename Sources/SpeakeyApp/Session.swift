@@ -93,11 +93,34 @@ enum Phase: String, CaseIterable {
     ducker = SystemAudioDucker()
   var panel: FloatingHUDPanel?
 
+  private enum StopDeliveryMode {
+    case inject(TextInjector)
+    case copyToClipboard(hint: String)
+    case blockedPrivacy(hint: String)
+    case inAppTrialNoCopy
+  }
+
+  private struct StopDestination {
+    let delivery: StopDeliveryMode
+    let scope: Scope
+    let bundleID: String
+    let appName: String
+    let index: SceneIndex
+    let primarySnapshot: ContextSnapshot?
+    let visitedSnapshots: [ContextSnapshot]
+    let words: [String]
+  }
+
   private var activeSessionToken: UInt64 = 0
   private var activeVault: StreamingAudioVault?
   private var activeDraftTracker: LiveDraftTracker?
   private var activeSpecPolisher: DualSlotSpeculativePolisher?
   private var activeSpecLaunch: (@Sendable (String) async -> DualSlotSpeculativePolisher.Outcome?)?
+  private var activeInjectRequested = false
+  private var visitedBundleIDs: [String] = []
+  private var appSwitchWatch: Task<Void, Never>?
+  private var lockedStopDestination: StopDestination?
+  private var initialRecentOutputs: (bundleID: String, items: [String]) = ("", [])
   private var start = Date()
   private var captureSeconds: TimeInterval = 0
   private var held = false
@@ -133,6 +156,8 @@ enum Phase: String, CaseIterable {
   /// Safely seals any active crash-safe audio vault and releases audio hardware on app termination.
   func shutdownSafely() {
     activeSessionToken &+= 1
+    appSwitchWatch?.cancel()
+    appSwitchWatch = nil
     cutoff?.cancel()
     stopGraceTask?.cancel()
     keepAliveTask?.cancel()
@@ -387,8 +412,135 @@ enum Phase: String, CaseIterable {
     playback.end(wait: wait)
   }
 
+  /// Locks the target window, input focus, scene (`CODE`/`CHAT`/`DOCS`), and multi-window visited
+  /// screen context at the exact instant the user presses Stop (`t = stop`), NOT when recording began.
+  /// This lets users freely switch across multiple windows while speaking and paste straight into
+  /// whichever input box they focus when finishing, while still guarding the ~0.4s `[stop -> insert]`
+  /// polish window against unexpected popup focus theft.
+  private func lockStopDestinationIfNeeded() -> StopDestination {
+    if let existing = lockedStopDestination { return existing }
+    appSwitchWatch?.cancel()
+    appSwitchWatch = nil
+
+    if !activeInjectRequested {
+      let idx = indexes[.CODE] ?? SceneIndex(terms, .CODE)
+      let dest = StopDestination(
+        delivery: .inAppTrialNoCopy, scope: .CODE, bundleID: "", appName: "Speakey",
+        index: idx, primarySnapshot: nil, visitedSnapshots: [], words: idx.hot.build([]))
+      lockedStopDestination = dest
+      return dest
+    }
+
+    let isToggle = prefs.effectiveTriggerMode == .toggle
+    let stopApp = NSWorkspace.shared.frontmostApplication
+    let stopID = stopApp?.bundleIdentifier ?? ""
+    let stopName = stopApp?.localizedName ?? ""
+    let inConsole =
+      stopID == Bundle.main.bundleIdentifier && stopApp?.processIdentifier == getpid()
+    let destScope: Scope = inConsole ? .CODE : ContextHarvester.scope(stopID, stopName)
+    scope = destScope
+    let destIndex = indexes[destScope] ?? SceneIndex(terms, destScope)
+
+    let primarySnap =
+      (!inConsole && !stopID.isEmpty && !Privacy.blocked(stopID, deny: deny))
+      ? harvester.snapshot(stopID) : nil
+    let visitedIDs = Array(visitedBundleIDs.filter { $0 != stopID }.reversed())
+    let visitedSnaps = harvester.snapshots(for: visitedIDs)
+    let mergedKeywords = Array(((primarySnap?.keywords ?? []) + visitedSnaps.flatMap(\.keywords)).prefix(100))
+    let mergedWords = destIndex.hot.build(mergedKeywords)
+
+    let delivery: StopDeliveryMode
+    let recordedBundle: String
+    let recordedAppName: String
+
+    if inConsole {
+      recordedBundle = ""
+      recordedAppName = "Speakey"
+      if TextInjector.protectedLocalFocus {
+        delivery = .blockedPrivacy(hint: "当前应用或密码框已受隐私保护，已停止自动上屏")
+      } else if TextInjector.hasEditableFocusInCurrentApp(),
+        let target = TextInjector(deny: deny), target.pid == getpid()
+      {
+        delivery = .inject(target)
+      } else {
+        let hint = isToggle ? "按一下热键开始，再按一下即可直接上屏" : "按住热键即可直接上屏"
+        delivery = .copyToClipboard(hint: "试说结果已复制，切到任意输入框" + hint)
+      }
+    } else if Privacy.blocked(stopID, deny: deny) || TextInjector.isCurrentFocusPasswordField {
+      recordedBundle = ""
+      recordedAppName = "隐私保护"
+      delivery = .blockedPrivacy(hint: "当前应用或密码框已受隐私保护，已停止自动上屏")
+    } else if TextInjector.isDesktopFileViewWithoutTextFocus(stopID) {
+      recordedBundle = stopID
+      recordedAppName = stopName.isEmpty ? "访达" : stopName
+      delivery = .copyToClipboard(hint: "当前未聚焦输入框，内容已存入剪贴板（⌘V 粘贴）")
+    } else if let target = TextInjector(deny: deny), target.pid == stopApp?.processIdentifier {
+      recordedBundle = stopID
+      recordedAppName = stopName
+      delivery = .inject(target)
+    } else {
+      recordedBundle = stopID
+      recordedAppName = stopName
+      delivery = .copyToClipboard(hint: "当前未聚焦可写窗口，内容已存入剪贴板（⌘V 粘贴）")
+    }
+
+    let dest = StopDestination(
+      delivery: delivery, scope: destScope, bundleID: recordedBundle, appName: recordedAppName,
+      index: destIndex, primarySnapshot: primarySnap, visitedSnapshots: visitedSnaps,
+      words: mergedWords)
+    lockedStopDestination = dest
+    return dest
+  }
+
+  private func makeSpeculativePolishLauncher(for dest: StopDestination)
+    -> (@Sendable (String) async -> DualSlotSpeculativePolisher.Outcome?)?
+  {
+    guard prefs.polishing, let primaryModel = prefs.models.first(where: { $0.id == prefs.main })
+    else { return nil }
+    let backupModel = prefs.models.first(where: { $0.id == prefs.backup })
+    let customStyle = prefs.customPolishPrompt
+    let threshold = prefs.threshold
+    let styleProfile = styles.first { $0.scope == dest.scope }
+    let keysCopy = keys
+    let indexPass = dest.index.pass
+    let wordsCopy = dest.words
+    let primarySnap = dest.primarySnapshot
+    let visitedSnaps = dest.visitedSnapshots
+    let recentCopy =
+      (!dest.bundleID.isEmpty && initialRecentOutputs.bundleID == dest.bundleID)
+      ? initialRecentOutputs.items : []
+    let sceneCopy = dest.scope
+    let omitPeriod = styleProfile?.omitTrailingPeriod ?? (sceneCopy == .CHAT)
+
+    return { draft in
+      let pass = indexPass.apply(draft)
+      if pass.bypass(threshold) { return nil }
+      let started = Date()
+      let req = CorrectionRequest(
+        pass: pass, snapshot: primarySnap, style: styleProfile,
+        words: wordsCopy, recentContext: recentCopy, visitedSnapshots: visitedSnaps)
+      let compact = CorrectionRequest.isCompactSingleClause(pass.text)
+      let sysPrompt = CorrectionRequest.doubaoSystemPrompt(customStyle, compact: compact)
+      do {
+        var out = try await LLMCorrectionClient(store: keysCopy).correct(
+          req.xmlUserContent(), primary: primaryModel, fallback: backupModel,
+          style: sysPrompt, threshold: 0)
+        out = FaithfulnessGuard.checked(
+          out, against: pass.text,
+          preserveCode: styleProfile?.preserveCodeTokens ?? false,
+          allowedIdentifiers: req.allowedIdentifiers)
+        out = ChatPunctuationNormalizer.normalize(
+          out, scope: sceneCopy, omitTrailingPeriod: omitPeriod)
+        let ms = Int(-started.timeIntervalSinceNow * 1000)
+        return DualSlotSpeculativePolisher.Outcome(text: out, elapsedMs: ms)
+      } catch {
+        return nil
+      }
+    }
+  }
+
   /// Adaptive tail-capture grace (0ms after pause, 55ms after brief silence, 110ms mid-syllable)
-  /// paired with `t = 0ms` Non-Destructive Dual-Slot Speculative Polish!
+  /// paired with `t = 0ms` Stop-Time Destination Lock & Non-Destructive Dual-Slot Speculative Polish!
   func stop() {
     held = false
     cutoff?.cancel()
@@ -397,6 +549,9 @@ enum Phase: String, CaseIterable {
     guard recording else { return }
     recording = false
     captureSeconds = max(0, -start.timeIntervalSinceNow)
+
+    let dest = lockStopDestinationIfNeeded()
+    activeSpecLaunch = makeSpeculativePolishLauncher(for: dest)
 
     // Stage 1 (t = 0ms): Immediately fire Slot 1 speculative polish while ASR drains final packet!
     if localMode == nil, let polisher = activeSpecPolisher, let launch = activeSpecLaunch,
@@ -437,6 +592,10 @@ enum Phase: String, CaseIterable {
     activeSessionToken &+= 1
     held = false
     recording = false
+    appSwitchWatch?.cancel()
+    appSwitchWatch = nil
+    lockedStopDestination = nil
+    visitedBundleIDs.removeAll()
     cutoff?.cancel()
     stopGraceTask?.cancel()
     keepAliveTask?.cancel()
@@ -470,51 +629,79 @@ enum Phase: String, CaseIterable {
     let app = NSWorkspace.shared.frontmostApplication
     let frontID = app?.bundleIdentifier ?? ""
     let inConsole =
-      inject && frontID == Bundle.main.bundleIdentifier && app?.processIdentifier == getpid()
+      frontID == Bundle.main.bundleIdentifier && app?.processIdentifier == getpid()
     let privacyNotice = "当前应用或密码框已受隐私保护，禁止听写上屏"
-    if inConsole && (Privacy.blocked(frontID, deny: deny) || TextInjector.protectedLocalFocus) {
-      refused(privacyNotice, reveal: false)
-      return
-    }
-    let copyTrial = inConsole && !TextInjector.hasEditableFocusInCurrentApp()
-    let injector: TextInjector?
-    if inject && !copyTrial {
+    if inject {
       guard AXIsProcessTrusted() else {
         notice = "请授权辅助功能。若已勾选仍无效，请选中 Speakey 点左下角「-」移除后再点「+」重新添加"
         monitor.refresh()
         showConsole()
         return
       }
-      guard let target = TextInjector(deny: deny), target.pid == app?.processIdentifier else {
+      if TextInjector.isCurrentFocusPasswordField {
         refused(privacyNotice, reveal: false)
         return
       }
-      injector = target
-    } else {
-      injector = nil
     }
-    let bundle = injector == nil ? "" : frontID
-    scope = injector == nil ? .CODE : ContextHarvester.scope(bundle, app?.localizedName ?? "")
-    guard let index = indexes[scope], let database else {
+    let initialBundle = (!inject || inConsole || Privacy.blocked(frontID, deny: deny)) ? "" : frontID
+    scope = initialBundle.isEmpty ? .CODE : ContextHarvester.scope(initialBundle, app?.localizedName ?? "")
+    guard let initialIndex = indexes[scope], let database else {
       refused("记忆库或词库索引未就绪，请稍后重试", reveal: true)
       return
     }
-    let snapshotRef = harvester.snapshot(bundle)
-    let words = index.hot.build(snapshotRef?.keywords ?? [])
+    let initialSnapshot = initialBundle.isEmpty ? nil : harvester.snapshot(initialBundle)
+    let initialWords = initialIndex.hot.build(initialSnapshot?.keywords ?? [])
     activeSessionToken &+= 1
     let token = activeSessionToken
+    activeInjectRequested = inject
+    lockedStopDestination = nil
+    visitedBundleIDs = initialBundle.isEmpty ? [] : [initialBundle]
+    initialRecentOutputs = ("", [])
     busy = true
     held = inject
-    isTrial = injector == nil
-    let appName = isTrial ? "Speakey" : app?.localizedName ?? ""
+    isTrial = !inject
+    let initialAppName = !inject || inConsole ? "Speakey" : (app?.localizedName ?? "")
     let isToggle = prefs.effectiveTriggerMode == .toggle
     notice = ""
+
+    // Track every window visited while speaking so mid-speech reference glances enrich `<screen_context>`
+    // and the capsule's scene badge updates dynamically.
+    appSwitchWatch?.cancel()
+    if inject {
+      appSwitchWatch = Task { [weak self] in
+        for await note in NSWorkspace.shared.notificationCenter.notifications(
+          named: NSWorkspace.didActivateApplicationNotification)
+        {
+          guard let self, !Task.isCancelled, self.activeSessionToken == token, self.busy else {
+            return
+          }
+          self.harvester.triggerRefresh()
+          guard
+            let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey]
+              as? NSRunningApplication,
+            let bid = activated.bundleIdentifier,
+            !bid.isEmpty,
+            bid != Bundle.main.bundleIdentifier,
+            !Privacy.blocked(bid, deny: self.deny)
+          else { continue }
+          self.visitedBundleIDs.removeAll { $0 == bid }
+          self.visitedBundleIDs.append(bid)
+          if self.visitedBundleIDs.count > 8 {
+            self.visitedBundleIDs.removeFirst(self.visitedBundleIDs.count - 8)
+          }
+          self.scope = ContextHarvester.scope(bid, activated.localizedName ?? "")
+        }
+      }
+    }
 
     dictationTask = Task {
       var handedOffToBadge = false
       defer {
         if activeSessionToken == token && !handedOffToBadge {
           dictationTask = nil
+          appSwitchWatch?.cancel()
+          appSwitchWatch = nil
+          lockedStopDestination = nil
           stopGraceTask?.cancel()
           keepAliveTask?.cancel()
           keepAliveTask = nil
@@ -549,14 +736,15 @@ enum Phase: String, CaseIterable {
         }
 
         show(.wake)
-        let recentContext = (try? await database.recentOutputs(bundleID: bundle, maxAgeSeconds: 120, limit: 2)) ?? []
+        let recentContext =
+          initialBundle.isEmpty
+          ? []
+          : ((try? await database.recentOutputs(bundleID: initialBundle, maxAgeSeconds: 120, limit: 2)) ?? [])
+        initialRecentOutputs = (initialBundle, recentContext)
 
         // Prewarm LLM TLS + DeepSeek/OpenAI KV Prefix Cache & keep HTTP/2 alive every 5.5s during long speeches!
         let primaryModel = prefs.polishing ? prefs.models.first(where: { $0.id == prefs.main }) : nil
-        let backupModel = prefs.models.first(where: { $0.id == prefs.backup })
         let customStyle = prefs.customPolishPrompt
-        let threshold = prefs.threshold
-        let styleProfile = styles.first { $0.scope == scope }
         if let primaryModel {
           let prewarmPrompt = CorrectionRequest.doubaoSystemPrompt(customStyle, compact: false)
           LLMCorrectionClient(store: keys).prewarm(primaryModel, systemPrompt: prewarmPrompt)
@@ -577,46 +765,11 @@ enum Phase: String, CaseIterable {
         let specPolisher = DualSlotSpeculativePolisher()
         activeDraftTracker = draftTracker
         activeSpecPolisher = specPolisher
+        activeSpecLaunch = nil
         draftTracker.setUpdateObserver { [weak session = self] updated in
           Task { @MainActor in
             guard let session, session.activeSessionToken == token else { return }
             session.pushLiveCaption(updated)
-          }
-        }
-
-        // Prepare pure Sendable speculative polish closure for `t = 0ms` launch on stop().
-        // Custom polish style affects ONLY polish effect, NEVER bypass/routing strategy.
-        if let primaryModel {
-          let keysCopy = keys
-          let indexPass = index.pass
-          let wordsCopy = words
-          let recentCopy = recentContext
-          let sceneCopy = scope
-          let omitPeriod = styleProfile?.omitTrailingPeriod ?? (sceneCopy == .CHAT)
-          activeSpecLaunch = { draft in
-            let pass = indexPass.apply(draft)
-            if pass.bypass(threshold) { return nil }
-            let started = Date()
-            let req = CorrectionRequest(
-              pass: pass, snapshot: snapshotRef, style: styleProfile,
-              words: wordsCopy, recentContext: recentCopy)
-            let compact = CorrectionRequest.isCompactSingleClause(pass.text)
-            let sysPrompt = CorrectionRequest.doubaoSystemPrompt(customStyle, compact: compact)
-            do {
-              var out = try await LLMCorrectionClient(store: keysCopy).correct(
-                req.xmlUserContent(), primary: primaryModel, fallback: backupModel,
-                style: sysPrompt, threshold: 0)
-              out = FaithfulnessGuard.checked(
-                out, against: pass.text,
-                preserveCode: styleProfile?.preserveCodeTokens ?? false,
-                allowedIdentifiers: req.allowedIdentifiers)
-              out = ChatPunctuationNormalizer.normalize(
-                out, scope: sceneCopy, omitTrailingPeriod: omitPeriod)
-              let ms = Int(-started.timeIntervalSinceNow * 1000)
-              return DualSlotSpeculativePolisher.Outcome(text: out, elapsedMs: ms)
-            } catch {
-              return nil
-            }
           }
         }
 
@@ -630,13 +783,13 @@ enum Phase: String, CaseIterable {
           makeCloudProvider: { onPartial in
             if selectedService == .seed {
               return try VolcSeedASRClient(
-                read: keysCopy.read, hotwords: words, dialogContext: recentContext,
+                read: keysCopy.read, hotwords: initialWords, dialogContext: recentContext,
                 enableNonstream: true, onPartial: onPartial)
             }
             guard let key = try keysCopy.read("ali") else { throw SpeechError.credentials }
             return AliyunFunASRClient(
               key: key, workspace: workspaceCopy, vocabulary: vocabCopy,
-              hotwords: words, qwen: selectedService == .qwen, onPartial: onPartial)
+              hotwords: initialWords, qwen: selectedService == .qwen, onPartial: onPartial)
           },
           automaticOffline: automatic,
           localProvider: local,
@@ -677,6 +830,8 @@ enum Phase: String, CaseIterable {
         if recording { stop() }
         let seconds = max(captureSeconds, artifact?.durationSeconds ?? 0)
 
+        let dest = lockStopDestinationIfNeeded()
+
         switch outcome {
         case .preservedAudio(let partialText, let savedArtifact, _):
           specPolisher.cancelAll()
@@ -686,12 +841,12 @@ enum Phase: String, CaseIterable {
             ? "【录音已保全 · \(secLabel)】网络异常，联网后点击「重新转写」找回文字"
             : "\(partialText)\n\n【完整录音已保全 · \(secLabel)，联网后点「重新转写」补全】"
           var preserved = Record(
-            partialText, placeholder, scope, seconds: savedArtifact.durationSeconds,
+            partialText, placeholder, dest.scope, seconds: savedArtifact.durationSeconds,
             pendingAudio: true)
           preserved.id = savedArtifact.id
           preserved.pass1 = partialText
-          preserved.bundleID = bundle
-          preserved.appName = appName
+          preserved.bundleID = dest.bundleID
+          preserved.appName = dest.appName.isEmpty ? initialAppName : dest.appName
           try await database.commitRecord(preserved, hits: [])
           recordVersion += 1
           await refreshPendingAudio()
@@ -703,17 +858,26 @@ enum Phase: String, CaseIterable {
           return
 
         case .completed(let raw, let usedLocal, let recovered):
-          let pass = index.pass.apply(raw)
+          let pass = dest.index.pass.apply(raw)
           var result = pass.text
           if !usedLocal && localMode == nil {
-            let lexiconSet = Set(words)
+            let lexiconSet = Set(dest.words)
             if let hit = await specPolisher.resolve(finalASR: pass.text, lexiconTerms: lexiconSet) {
               result = hit.text
               log.info("speculative polish reused kind=\(hit.hitKind, privacy: .public)")
             } else {
+              let destRecent =
+                dest.bundleID.isEmpty
+                ? []
+                : (dest.bundleID == initialBundle
+                  ? recentContext
+                  : ((try? await database.recentOutputs(
+                    bundleID: dest.bundleID, maxAgeSeconds: 120, limit: 2)) ?? []))
               do {
                 result = try await polish(
-                  pass, scope, reference: snapshotRef, words: words, recentContext: recentContext)
+                  pass, dest.scope, reference: dest.primarySnapshot,
+                  visitedSnapshots: dest.visitedSnapshots, words: dest.words,
+                  recentContext: destRecent)
               } catch {
                 notice = "润色失败，已保留本机纠偏结果"
               }
@@ -721,13 +885,13 @@ enum Phase: String, CaseIterable {
           } else {
             specPolisher.cancelAll()
           }
-          result = finalizeSceneText(result, scene: scope)
+          result = finalizeSceneText(result, scene: dest.scope)
 
-          var record = Record(raw, result, scope, seconds: seconds)
+          var record = Record(raw, result, dest.scope, seconds: seconds)
           record.id = artifact?.id ?? sessionRecordID
           record.pass1 = pass.text
-          record.bundleID = bundle
-          record.appName = appName
+          record.bundleID = dest.bundleID
+          record.appName = dest.appName.isEmpty ? initialAppName : dest.appName
           record.fixes = pass.fixes
           record.latencyMS = Int(-start.timeIntervalSinceNow * 1000)
           try await database.commitRecord(record, hits: pass.hits)
@@ -743,30 +907,40 @@ enum Phase: String, CaseIterable {
             }
           }
 
-          if let injector {
-            guard !Privacy.blocked(bundle, deny: deny) else { throw CocoaError(.userCancelled) }
-            let outcome = try await injector.insert(result)
+          switch dest.delivery {
+          case .inject(let target):
+            guard !Privacy.blocked(dest.bundleID, deny: deny) else {
+              throw CocoaError(.userCancelled)
+            }
+            let outcome = try await target.insert(result)
             if outcome == .copiedFallback {
-              notice = "已切离原输入框，内容已存入剪贴板（⌘V 粘贴）"
+              notice = "上屏前焦点被弹窗或切窗改变，内容已存入剪贴板（⌘V 粘贴）"
             } else {
               if recovered {
                 notice = usedLocal ? "弱网已由离线模型自动接管上屏" : "网络抖动已自动补全上屏"
               }
-              listen(injector, result, scene: scope)
+              listen(target, result, scene: dest.scope)
             }
-          } else if copyTrial {
+          case .copyToClipboard(let hint):
             let board = NSPasteboard.general
             board.clearContents()
-            let hint = isToggle ? "按一下热键开始，再按一下即可直接上屏" : "按住热键即可直接上屏"
             notice =
               board.setString(result, forType: .string)
-              ? "试说结果已复制，切到任意输入框" + hint
-              : "复制失败，试说结果已保存在语音记录"
+              ? hint
+              : "复制失败，结果已保存在语音记录"
+          case .blockedPrivacy(let hint):
+            notice = hint
+          case .inAppTrialNoCopy:
+            break
           }
 
           // Hand off to non-blocking `.injected` badge so user can start the next sentence immediately!
           handedOffToBadge = true
           dictationTask = nil
+          appSwitchWatch?.cancel()
+          appSwitchWatch = nil
+          lockedStopDestination = nil
+          visitedBundleIDs.removeAll()
           stopGraceTask?.cancel()
           keepAliveTask?.cancel()
           keepAliveTask = nil

@@ -325,6 +325,26 @@ public enum InjectionOutcome: Equatable, Sendable {
     return editor.delegate is NSSecureTextField
   }
 
+  /// True only when an active password / secure-text input field currently holds focus.
+  public static var isCurrentFocusPasswordField: Bool {
+    if HotkeyMonitor.secureInput || protectedLocalFocus { return true }
+    guard let element = focused() else { return false }
+    return !Accessibility.safe(element)
+  }
+
+  /// Detects Finder desktop / folder icon views where no text field (rename / search) is focused,
+  /// so stop-time injection safely copies to clipboard instead of sending `⌘V` to file icons.
+  public static func isDesktopFileViewWithoutTextFocus(_ bundleID: String) -> Bool {
+    guard bundleID.lowercased() == "com.apple.finder" else { return false }
+    guard let element = focused(),
+      let role = Accessibility.value(element, kAXRoleAttribute) as? String
+    else { return true }
+    let editableRoles: Set<String> = [
+      kAXTextFieldRole, kAXTextAreaRole, "AXSearchField", "AXComboBox",
+    ]
+    return !editableRoles.contains(role)
+  }
+
   public init?(deny: Set<String> = []) {
     guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
       let id = app.bundleIdentifier, !Privacy.blocked(id, deny: deny)

@@ -10,8 +10,8 @@ struct PrivacyView: View {
         .font(.caption).foregroundStyle(s.palette.sub)
       option("读取输入框上下文", "看光标前后几句话，人名专词更准", \.inputContext, true)
       option(
-        "参考当前屏幕内容", "结合当前聊天或文档语境，口吻更自然", \.screenContext,
-        s.styles.contains { $0.deepContextEnabled })
+        "参考当前屏幕内容", "结合当前与说话途经窗口语境，人名术语与口吻更准", \.screenContext,
+        true)
       option("参考最近复制文字", "参考 60 秒内刚复制的词句", \.clipboard, false)
       DisclosureGroup("排除应用名单") {
         TextField(

@@ -52,6 +52,13 @@ public struct ContextSnapshot: Encodable, Sendable {
     }
     keywords = Array(result.prefix(100))
   }
+
+  public func withoutClipboard() -> ContextSnapshot {
+    ContextSnapshot(
+      bundleID: bundleID, appName: appName, windowTitle: windowTitle, nearby: nearby,
+      messages: messages, identifiers: identifiers, clipboard: nil,
+      filename: filename, workspace: workspace)
+  }
 }
 public struct ContextCache: Sendable {
   private var data = [String: (Date, ContextSnapshot)](), order = [String]()
@@ -153,6 +160,9 @@ public struct ContextOptions: Equatable, Sendable {
   private var cache = ContextCache(), options = ContextOptions(), change: Int?, clipDate: Date?,
     generation = 0
   private var loop: Task<Void, Never>?
+  private var immediateScanTask: Task<Void, Never>?
+  private var isRefreshing = false
+  private var pendingImmediateRefresh = false
   private var active: String?
   public init() {}
   public func configure(_ new: ContextOptions) {
@@ -167,16 +177,67 @@ public struct ContextOptions: Equatable, Sendable {
     guard loop == nil else { return }
     loop = Task { [weak self] in
       while !Task.isCancelled, let self {
-        await self.refresh()
+        await self.runSerializedRefresh()
         try? await Task.sleep(for: .milliseconds(650))
       }
     }
   }
+
+  /// Triggers an immediate non-blocking background AX refresh when the user switches windows mid-speech,
+  /// ensuring even a brief ~0.3s `⌘Tab` glance at another app is captured into the LRU cache.
+  public func triggerRefresh() {
+    if isRefreshing {
+      pendingImmediateRefresh = true
+      return
+    }
+    immediateScanTask?.cancel()
+    immediateScanTask = Task { [weak self] in
+      // Give macOS WindowServer ~45ms to finish activating the newly focused app's AX tree.
+      try? await Task.sleep(for: .milliseconds(45))
+      guard !Task.isCancelled, let self else { return }
+      await self.runSerializedRefresh()
+    }
+  }
+
+  private func runSerializedRefresh() async {
+    guard !isRefreshing else {
+      pendingImmediateRefresh = true
+      return
+    }
+    isRefreshing = true
+    repeat {
+      pendingImmediateRefresh = false
+      await refresh()
+    } while pendingImmediateRefresh && !Task.isCancelled
+    isRefreshing = false
+  }
+
+  /// Reads a cached snapshot for `id` in `0 ms` from the 90s in-memory LRU cache (supporting both
+  /// the current destination app and apps visited mid-speech).
   public func snapshot(_ id: String) -> ContextSnapshot? {
-    guard !HotkeyMonitor.secureInput, id == active, let entry = cache.get(id) else { return nil }
-    if entry.clipboard != nil && (clipDate?.timeIntervalSinceNow ?? -60) <= -60 { return nil }
+    guard !HotkeyMonitor.secureInput, !id.isEmpty,
+      !Privacy.blocked(id, deny: options.deny),
+      let entry = cache.get(id)
+    else { return nil }
+    if entry.clipboard != nil && (clipDate?.timeIntervalSinceNow ?? -60) <= -60 {
+      return entry.withoutClipboard()
+    }
     return entry
   }
+
+  /// Returns `0 ms` cached snapshots for a sequence of visited bundle IDs (most-recent or ordered, deduplicated).
+  public func snapshots(for bundleIDs: [String]) -> [ContextSnapshot] {
+    guard !HotkeyMonitor.secureInput else { return [] }
+    var seen = Set<String>()
+    var results: [ContextSnapshot] = []
+    for id in bundleIDs where !id.isEmpty && seen.insert(id).inserted {
+      if let snap = snapshot(id) {
+        results.append(snap)
+      }
+    }
+    return results
+  }
+
   private func refresh() async {
     cache.expire(Date())
     guard !HotkeyMonitor.secureInput, options.input || options.docs || options.chat || options.code || options.clipboard,
@@ -185,9 +246,6 @@ public struct ContextOptions: Equatable, Sendable {
       !Privacy.blocked(id, deny: options.deny)
     else {
       active = nil
-      change = nil
-      clipDate = nil
-      cache.clear()
       return
     }
     let version = generation
@@ -199,10 +257,6 @@ public struct ContextOptions: Equatable, Sendable {
     guard !HotkeyMonitor.secureInput, version == generation, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
       let result
     else {
-      active = nil
-      cache.clear()
-      change = nil
-      clipDate = nil
       return
     }
     var clip: String?
@@ -231,12 +285,14 @@ public struct ContextOptions: Equatable, Sendable {
     guard !Privacy.blocked(id, deny: options.deny) else { return nil }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.025)
-    guard let focus = Accessibility.element(app, kAXFocusedUIElementAttribute),
-      Accessibility.safe(focus)
-    else { return nil }
-    let near = options.input ? Accessibility.nearby(focus) : ""
+    let focus = Accessibility.element(app, kAXFocusedUIElementAttribute)
+    // If an element is focused and it is a secure password field, immediately abort the entire scan.
+    if let focus, !Accessibility.safe(focus) { return nil }
     let scope = Self.scope(id, name)
     let screen = scope == .CODE ? options.code : scope == .CHAT ? options.chat : options.docs
+    // Allow scanning visible window context even when `focus == nil` (e.g. user switched to a browser/doc window to read without clicking an input box).
+    guard focus != nil || screen else { return nil }
+    let near = (options.input && focus != nil) ? Accessibility.nearby(focus!) : ""
     let window = screen ? Accessibility.element(app, kAXFocusedWindowAttribute) : nil
     let raw = window.flatMap { Accessibility.value($0, kAXTitleAttribute) as? String } ?? ""
     let title = Privacy.sensitive(raw) ? "" : String(raw.prefix(160))
@@ -269,10 +325,11 @@ public struct ContextOptions: Equatable, Sendable {
             ([near] + visible).joined(separator: " "))
       }
     }
-    guard Accessibility.safe(focus),
-      let current = Accessibility.element(app, kAXFocusedUIElementAttribute),
-      CFEqual(focus, current)
-    else { return nil }
+    let postFocus = Accessibility.element(app, kAXFocusedUIElementAttribute)
+    if let postFocus, !Accessibility.safe(postFocus) { return nil }
+    if let focus {
+      guard Accessibility.safe(focus), let postFocus, CFEqual(focus, postFocus) else { return nil }
+    }
     return ContextSnapshot(
       bundleID: id, appName: name, windowTitle: title, nearby: near, messages: messages,
       identifiers: Array(tokens.prefix(40)), filename: filename, workspace: workspace)
