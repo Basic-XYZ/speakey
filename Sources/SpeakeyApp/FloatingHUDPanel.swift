@@ -16,13 +16,52 @@ private final class CaretTargetBox: @unchecked Sendable {
   }
 }
 
+private struct CaretQuerySnapshot: Sendable {
+  let size: CGSize
+  let pid: pid_t
+  let bundleID: String
+  let appName: String
+  let screens: [(frame: CGRect, visibleFrame: CGRect)]
+}
+
+/// Strictly nonisolated background AX worker:
+/// Keeps `FloatingHUDPanel` (`@MainActor` `NSPanel` subclass) 100% off background queues,
+/// eliminating Swift 6 SE-0423 `@MainActor` dynamic-isolation traps on GCD timers/blocks.
+private enum OffMainCaretWorker {
+  static let queue = DispatchQueue(label: "app.speakey.mac.hud.axcaret", qos: .utility)
+
+  static func queryAsync(
+    _ snapshot: CaretQuerySnapshot,
+    into box: CaretTargetBox,
+    completion: (@MainActor @Sendable (CGPoint?) -> Void)? = nil
+  ) {
+    queue.async {
+      let resolved = TextInjector.caretAnchorOrigin(
+        pillSize: snapshot.size,
+        frontPID: snapshot.pid,
+        bundleID: snapshot.bundleID,
+        appName: snapshot.appName,
+        screens: snapshot.screens
+      )
+      if let resolved {
+        box.set(resolved)
+      }
+      if let completion {
+        Task { @MainActor in
+          completion(resolved)
+        }
+      }
+    }
+  }
+}
+
 final class FloatingHUDPanel: NSPanel {
   private weak var boundSession: Session?
-  private let axPollQueue = DispatchQueue(label: "app.speakey.mac.hud.axcaret", qos: .utility)
   private let targetBox = CaretTargetBox()
   private var currentOrigin: CGPoint = .zero
-  private var axPollTimer: DispatchSourceTimer?
-  private var lerpTimer: DispatchSourceTimer?
+  private var pollTask: Task<Void, Never>?
+  private var lerpTask: Task<Void, Never>?
+  private var fallbackPresentTask: Task<Void, Never>?
   private var presentationGeneration: UInt64 = 0
   private var isRequestedVisible = false
 
@@ -58,6 +97,8 @@ final class FloatingHUDPanel: NSPanel {
     isRequestedVisible = true
     presentationGeneration &+= 1
     let gen = presentationGeneration
+    fallbackPresentTask?.cancel()
+    fallbackPresentTask = nil
     let trackLive = {
       guard let phase = boundSession?.phase else { return false }
       return phase == .wake || phase == .listening || phase == .polishing
@@ -65,7 +106,7 @@ final class FloatingHUDPanel: NSPanel {
 
     if isVisible {
       if trackLive {
-        if axPollTimer == nil { startDualLayerCaretTracking() }
+        if pollTask == nil { startDualLayerCaretTracking() }
       } else {
         stopDualLayerCaretTracking()
       }
@@ -73,8 +114,7 @@ final class FloatingHUDPanel: NSPanel {
       return
     }
 
-    let size = panelSize
-    let context = captureTrackingContext()
+    let snapshot = captureTrackingSnapshot()
     var hasShown = false
 
     let presentAt: @MainActor (CGPoint) -> Void = { [weak self] pos in
@@ -82,6 +122,8 @@ final class FloatingHUDPanel: NSPanel {
         return
       }
       hasShown = true
+      self.fallbackPresentTask?.cancel()
+      self.fallbackPresentTask = nil
       let safe = self.clampedOrigin(pos)
       self.currentOrigin = safe
       self.setFrameOrigin(safe)
@@ -93,51 +135,35 @@ final class FloatingHUDPanel: NSPanel {
       }
     }
 
-    let box = targetBox
-    axPollQueue.async { [weak self] in
-      let resolved = TextInjector.caretAnchorOrigin(
-        pillSize: size,
-        frontPID: context.pid,
-        bundleID: context.bundleID,
-        appName: context.appName,
-        screens: context.screens
-      )
-      if let resolved {
-        box.set(resolved)
-      }
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          let target = resolved ?? self?.defaultBottomOrigin() ?? .zero
-          presentAt(target)
-        }
-      }
+    OffMainCaretWorker.queryAsync(snapshot, into: targetBox) { [weak self] resolved in
+      guard let self else { return }
+      presentAt(resolved ?? self.defaultBottomOrigin())
     }
 
     // 65ms fallback guarantees zero sluggishness even if a remote AX IPC call stalls.
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(65)) { [weak self] in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        presentAt(self.defaultBottomOrigin())
-      }
+    fallbackPresentTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+      guard let self, !Task.isCancelled else { return }
+      presentAt(self.defaultBottomOrigin())
     }
   }
 
   func hideIsland() {
     isRequestedVisible = false
     presentationGeneration &+= 1
+    fallbackPresentTask?.cancel()
+    fallbackPresentTask = nil
     stopDualLayerCaretTracking()
     targetBox.set(nil)
     ignoresMouseEvents = true
     orderOut(nil)
   }
 
-  private func captureTrackingContext() -> (
-    pid: pid_t, bundleID: String, appName: String,
-    screens: [(frame: CGRect, visibleFrame: CGRect)]
-  ) {
+  private func captureTrackingSnapshot() -> CaretQuerySnapshot {
     let front = NSWorkspace.shared.frontmostApplication
     let screens = NSScreen.screens.map { (frame: $0.frame, visibleFrame: $0.visibleFrame) }
-    return (
+    return CaretQuerySnapshot(
+      size: panelSize,
       pid: front?.processIdentifier ?? 0,
       bundleID: front?.bundleIdentifier ?? "",
       appName: front?.localizedName ?? "",
@@ -145,52 +171,31 @@ final class FloatingHUDPanel: NSPanel {
     )
   }
 
-  private func startDualLayerCaretTracking() {
+  func startDualLayerCaretTracking(requireVisible: Bool = true) {
     stopDualLayerCaretTracking()
-    let size = panelSize
 
-    let poll = DispatchSource.makeTimerSource(queue: axPollQueue)
-    poll.schedule(deadline: .now() + .milliseconds(140), repeating: .milliseconds(140), leeway: .milliseconds(15))
-    poll.setEventHandler { [weak self] in
-      guard let self else { return }
-      DispatchQueue.main.async { [weak self] in
-        MainActor.assumeIsolated {
-          guard let self, self.isVisible else { return }
-          let ctx = self.captureTrackingContext()
-          let box = self.targetBox
-          self.axPollQueue.async {
-            if let caret = TextInjector.caretAnchorOrigin(
-              pillSize: size,
-              frontPID: ctx.pid,
-              bundleID: ctx.bundleID,
-              appName: ctx.appName,
-              screens: ctx.screens
-            ) {
-              box.set(caret)
-            }
-          }
-        }
+    pollTask = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+        guard let self, !Task.isCancelled, !requireVisible || self.isVisible else { return }
+        OffMainCaretWorker.queryAsync(self.captureTrackingSnapshot(), into: self.targetBox)
       }
     }
-    axPollTimer = poll
-    poll.resume()
 
-    let lerp = DispatchSource.makeTimerSource(queue: .main)
-    lerp.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16), leeway: .milliseconds(2))
-    lerp.setEventHandler { [weak self] in
-      MainActor.assumeIsolated {
-        self?.stepMemoryLerp()
+    lerpTask = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+        guard let self, !Task.isCancelled, !requireVisible || self.isVisible else { return }
+        self.stepMemoryLerp()
       }
     }
-    lerpTimer = lerp
-    lerp.resume()
   }
 
-  private func stopDualLayerCaretTracking() {
-    axPollTimer?.cancel()
-    axPollTimer = nil
-    lerpTimer?.cancel()
-    lerpTimer = nil
+  func stopDualLayerCaretTracking() {
+    pollTask?.cancel()
+    pollTask = nil
+    lerpTask?.cancel()
+    lerpTask = nil
   }
 
   private func stepMemoryLerp() {

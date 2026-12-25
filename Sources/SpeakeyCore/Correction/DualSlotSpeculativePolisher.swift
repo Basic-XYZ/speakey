@@ -116,21 +116,21 @@ public final class DualSlotSpeculativePolisher {
 
   // MARK: - Deterministic Equivalence & 4-Whitelist Guarded Patch
 
-  private static let tailParticles: Set<Character> = ["了", "吧", "的", "啦", "哦", "呗"]
+  private nonisolated static let tailParticles: Set<Character> = ["了", "吧", "的", "啦", "哦", "呗"]
 
-  private static func isASCIIWordScalar(_ s: UnicodeScalar) -> Bool {
+  private nonisolated static func isASCIIWordScalar(_ s: UnicodeScalar) -> Bool {
     (s.value >= 0x30 && s.value <= 0x39)
       || (s.value >= 0x41 && s.value <= 0x5A)
       || (s.value >= 0x61 && s.value <= 0x7A)
       || s.value == 0x5F
   }
 
-  private static func isHan(_ ch: Character) -> Bool {
+  private nonisolated static func isHan(_ ch: Character) -> Bool {
     guard let v = ch.unicodeScalars.first?.value else { return false }
     return (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
   }
 
-  private static func baseKey(_ text: String, normalizeNarrowITN: Bool) -> String {
+  private nonisolated static func baseKey(_ text: String, normalizeNarrowITN: Bool) -> String {
     var core = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !core.isEmpty else { return "" }
     while let last = core.last, last == "." || last == "," || last == "。" || last == "，" {
@@ -187,14 +187,14 @@ public final class DualSlotSpeculativePolisher {
     return out
   }
 
-  public static func canReuseSpeculativeResult(
+  public nonisolated static func canReuseSpeculativeResult(
     speculativeDraft: String, finalASRTranscript: String
   ) -> Bool {
     let a = baseKey(speculativeDraft, normalizeNarrowITN: true)
     return !a.isEmpty && a == baseKey(finalASRTranscript, normalizeNarrowITN: true)
   }
 
-  private struct DiffInfo {
+  private struct DiffInfo: Sendable {
     let kind: String
     let prefixLen: Int
     let suffixLen: Int
@@ -205,7 +205,7 @@ public final class DualSlotSpeculativePolisher {
     let fTone: Character?
   }
 
-  private static func analyzeDiff(specDraft: String, finalASR: String) -> DiffInfo {
+  private nonisolated static func analyzeDiff(specDraft: String, finalASR: String) -> DiffInfo {
     let dBase = baseKey(specDraft, normalizeNarrowITN: false)
     let fBase = baseKey(finalASR, normalizeNarrowITN: false)
     let dArr = Array(dBase)
@@ -258,11 +258,11 @@ public final class DualSlotSpeculativePolisher {
       oldSpan: oldSpan, newSpan: newSpan, fTone: fLast)
   }
 
-  public static func classifyDiff(specDraft: String, finalASR: String) -> String {
+  public nonisolated static func classifyDiff(specDraft: String, finalASR: String) -> String {
     analyzeDiff(specDraft: specDraft, finalASR: finalASR).kind
   }
 
-  public static func guardedPatchReuse(
+  public nonisolated static func guardedPatchReuse(
     specDraft: String, finalASR: String, specOutput: String, lexiconTerms: Set<String> = []
   ) -> (output: String, kind: String)? {
     let outTrim = specOutput.trimmingCharacters(in: .whitespacesAndNewlines)
