@@ -30,4 +30,4 @@ diff -qr Resources/ThemeIcons "$volume/Speakey.app/Contents/Resources/ThemeIcons
 hdiutil detach "$volume" -quiet
 mounted=0
 mv -f "$stage/Speakey.dmg" "$image"
-shasum -a 256 "$image"
+shasum -a 256 "$image" | tee "$image.sha256"

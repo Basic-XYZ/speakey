@@ -42,6 +42,10 @@ public struct Preferences: Codable, Sendable {
   public var offlineID: OfflineModelID?
   public var triggerMode: TriggerMode?
   public var effectiveTriggerMode: TriggerMode { triggerMode ?? .toggle }
+  public var autoUpdateEnabled: Bool?
+  public var effectiveAutoUpdate: Bool { autoUpdateEnabled ?? true }
+  public var skippedVersion: String?
+  public var updateRepo: String?
   public var mirrors: [String: String]?
   public var adapters: [String: String]?
   public var polishPrompt: String { PolishStyle.effective(customPolishPrompt) }
@@ -119,6 +123,15 @@ public struct Preferences: Codable, Sendable {
     }
     if let value = try data.decodeIfPresent(TriggerMode.self, forKey: .triggerMode) {
       triggerMode = value
+    }
+    if let value = try data.decodeIfPresent(Bool.self, forKey: .autoUpdateEnabled) {
+      autoUpdateEnabled = value
+    }
+    if let value = try data.decodeIfPresent(String.self, forKey: .skippedVersion) {
+      skippedVersion = value
+    }
+    if let value = try data.decodeIfPresent(String.self, forKey: .updateRepo) {
+      updateRepo = value
     }
     if let value = try data.decodeIfPresent([String: String].self, forKey: .mirrors) {
       mirrors = value

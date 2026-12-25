@@ -9,6 +9,7 @@ struct Home: View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) { status }.padding(.vertical, 2)
     }
+    UpdateBanner(s: s)
     if let firstPending = s.pendingAudioRecords.first {
       HStack(spacing: 10) {
         Image(systemName: "waveform.badge.exclamationmark").font(.headline)

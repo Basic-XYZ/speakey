@@ -44,6 +44,18 @@ import SwiftUI
         NSApp.activate(ignoringOtherApps: true)
       }
       Button("模拟试说") { session.simulate() }.disabled(!session.idle)
+      Divider()
+      Button(session.updateMenuTitle) {
+        if case .readyToInstall = session.updateState {
+          session.installReadyUpdate()
+        } else {
+          session.page = 3
+          openWindow(id: "console")
+          NSApp.activate(ignoringOtherApps: true)
+          Task { await session.checkForUpdates(manual: true) }
+        }
+      }
+      Divider()
       Button("退出 Speakey") {
         session.shutdownSafely()
         NSApp.terminate(nil)

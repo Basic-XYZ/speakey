@@ -40,6 +40,7 @@ struct Engines: View {
     PrivacyView(s: s)
     AudioSettings(s: s)
     OfflineSettings(s: s)
+    UpdateSettings(s: s)
   }
 }
 

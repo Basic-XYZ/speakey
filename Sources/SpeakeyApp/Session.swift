@@ -90,8 +90,11 @@ enum Phase: String, CaseIterable {
   }
   var listener: Task<Void, Never>?
   let capture = AudioCaptureEngine(), keys = KeychainStore(), monitor = HotkeyMonitor(),
-    ducker = SystemAudioDucker()
+    ducker = SystemAudioDucker(), updater = UpdateService()
   var panel: FloatingHUDPanel?
+  var updateState = UpdateState.idle
+  @ObservationIgnored var updateTask: Task<Void, Never>?
+  @ObservationIgnored var updateScheduleTask: Task<Void, Never>?
 
   private enum StopDeliveryMode {
     case inject(TextInjector)
@@ -140,6 +143,7 @@ enum Phase: String, CaseIterable {
     }
     load()
     for id in OfflineModelID.allCases { manage(.restore, id) }
+    startAutoUpdateSchedulerIfNeeded()
   }
   var palette: Palette { Palette(prefs) }
   var preview: Bool { demo || phase == nil }
@@ -163,6 +167,8 @@ enum Phase: String, CaseIterable {
     keepAliveTask?.cancel()
     badgeHideTask?.cancel()
     dictationTask?.cancel()
+    updateTask?.cancel()
+    updateScheduleTask?.cancel()
     capture.stop()
     _ = activeVault?.finalize(discard: false)
     activeVault = nil

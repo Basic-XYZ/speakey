@@ -69,7 +69,13 @@ MemoryStore 是 SQLite3 单写 actor，默认应用调用 open() 使用 ~/Librar
 
 AppLaunchGuard 在创建 Session 前获取用户级文件锁并核对包标识。重复启动时分布式通知要求原实例打开 console，激活后新进程退出。关闭窗口后菜单栏仍保留入口。
 
-scripts/build-app.sh 组装 arm64 原生应用和三项权限说明，读取 SPEAKEY_SIGN_IDENTITY，未指定时选择首个有效的 Apple Development 或 Developer ID Application 身份，没有匹配证书时才使用临时签名。证书签名失败会终止构建。scripts/package-dmg.sh 构建后暂存应用与 /Applications 链接，使用 hdiutil 制作压缩只读 DMG，验证校验和、挂载签名、架构、链接和二进制一致性，成功卸载后交付镜像。脚本不执行公证。
+scripts/build-app.sh 组装 arm64 原生应用和三项权限说明，读取 `SPEAKEY_VERSION`、`SPEAKEY_BUILD`、`SPEAKEY_UPDATE_REPO` 与 `SPEAKEY_SIGN_IDENTITY`，未指定签名身份时选择首个有效的 Apple Development 或 Developer ID Application 身份，没有匹配证书时才使用临时签名。证书签名失败会终止构建。scripts/package-dmg.sh 构建后暂存应用与 /Applications 链接，使用 hdiutil 制作压缩只读 DMG，验证校验和、挂载签名、架构、链接和二进制一致性，成功卸载后交付镜像并同步生成 `Speakey-macOS-arm64.dmg.sha256`。脚本不执行公证。
+
+## 原生软件更新（GitHub Releases）
+
+- `UpdateService`（零外部包，位于 `Sources/SpeakeyCore/System/UpdateManager.swift`）请求 `https://api.github.com/repos/<owner>/<repo>/releases/latest`，解析 `SemanticVersion`、HTTPS DMG 链接及 SHA-256 摘要（支持 GitHub Release 资产自带 `digest`、同版本 `.sha256` 附件或说明正文）。
+- `Preferences.effectiveAutoUpdate` 默认开启，非 `.prohibited` 正常运行时启动 4 秒后及每 12 小时静默检查一次；发现新版本且携带有效 SHA-256 时后台下载至 `~/Library/Application Support/Speakey/Updates/<version>/`（`0700` 目录，拒绝软链），完成 SHA-256、`hdiutil verify`、静默挂载校验 `CFBundleIdentifier`、`codesign --verify --strict --deep` 与 `arm64` 架构后进入就绪态。
+- 用户可在菜单栏、首屏顶部横幅或「引擎与模型 → 软件更新」手动检查、开关自动更新、配置发布源仓库或点击「立即重启更新」（在空闲时由独立短脚本等待进程退出、原子替换应用包并重新启动，绝不打断听写）。
 
 ## 七套外观主题（六套手绘 + 原生极简）
 
