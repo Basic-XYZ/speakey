@@ -291,8 +291,25 @@ public struct ResilientASRSession: Sendable {
     // Seal vault to disk (never discard when there is a recovery need!).
     let artifact = vault?.finalize(discard: false)
 
-    // If user didn't speak anything audible and no network error occurred, clean up & throw silence.
-    if totalBytesSeen < StreamingAudioVault.bytesPerSecond / 4 && committed.isEmpty && lastCloudError == nil {
+    // Second-pass office whisper rescue: when streaming cloud VAD returned empty without any network drop,
+    // check if the vault captured genuine low-SNR whisper modulation and replay peak-normalized PCM once.
+    if untranscribedFromByte == nil, committed.isEmpty, lastCloudError == nil {
+      if let artifact,
+        let rawPCM = try? StreamingAudioVault.readPCM(from: artifact.url, byteOffset: 0),
+        let boostedPCM = WhisperSpeechConditioner.secondPassWhisperBoost(pcm: rawPCM),
+        let rescued = await replayCloudChunked(pcm: boostedPCM)
+      {
+        let cleaned = rescued.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleaned.isEmpty {
+          Self.log.info("second-pass whisper rescue succeeded")
+          if !retainOnSuccess {
+            try? FileManager.default.removeItem(at: artifact.url)
+            return (.completed(text: cleaned, usedLocal: false, recoveredFromDrop: false), nil)
+          }
+          return (.completed(text: cleaned, usedLocal: false, recoveredFromDrop: false), artifact)
+        }
+      }
+      // Healthy connection + zero audible speech: discard empty/silent recording and report silence cleanly.
       if let artifact { try? FileManager.default.removeItem(at: artifact.url) }
       throw SpeechError.silence
     }

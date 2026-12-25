@@ -16,6 +16,7 @@ private final class PCMConverter: @unchecked Sendable {
   let vault: StreamingAudioVault?
 
   private let vadLock = NSLock()
+  private var whisperConditioner = WhisperSpeechConditioner()
   private var filterColdStartDC: Bool
   private var sawZeroFloor = false
   private var startedAt = Date()
@@ -110,9 +111,9 @@ private final class PCMConverter: @unchecked Sendable {
     guard outCount > 0, let int16 = pcm.int16ChannelData?[0] else { return }
     defer { withExtendedLifetime(pcm) {} }
 
-    let isVoice = rms > 0.0032
+    let report = whisperConditioner.processInPlace(int16, count: outCount)
     vadLock.lock()
-    if isVoice {
+    if report.isSpeechOrWhisper {
       hasDetectedSpeech = true
       consecutiveSilentSamples = 0
     } else if hasDetectedSpeech {

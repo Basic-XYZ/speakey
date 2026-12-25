@@ -591,6 +591,8 @@ enum Phase: String, CaseIterable {
           let indexPass = index.pass
           let wordsCopy = words
           let recentCopy = recentContext
+          let sceneCopy = scope
+          let omitPeriod = styleProfile?.omitTrailingPeriod ?? (sceneCopy == .CHAT)
           activeSpecLaunch = { draft in
             let pass = indexPass.apply(draft)
             if pass.bypass(threshold) { return nil }
@@ -604,11 +606,12 @@ enum Phase: String, CaseIterable {
               var out = try await LLMCorrectionClient(store: keysCopy).correct(
                 req.xmlUserContent(), primary: primaryModel, fallback: backupModel,
                 style: sysPrompt, threshold: 0)
-              if styleProfile?.omitTrailingPeriod == true && out.last == "。" { out.removeLast() }
               out = FaithfulnessGuard.checked(
                 out, against: pass.text,
                 preserveCode: styleProfile?.preserveCodeTokens ?? false,
                 allowedIdentifiers: req.allowedIdentifiers)
+              out = ChatPunctuationNormalizer.normalize(
+                out, scope: sceneCopy, omitTrailingPeriod: omitPeriod)
               let ms = Int(-started.timeIntervalSinceNow * 1000)
               return DualSlotSpeculativePolisher.Outcome(text: out, elapsedMs: ms)
             } catch {
@@ -718,6 +721,7 @@ enum Phase: String, CaseIterable {
           } else {
             specPolisher.cancelAll()
           }
+          result = finalizeSceneText(result, scene: scope)
 
           var record = Record(raw, result, scope, seconds: seconds)
           record.id = artifact?.id ?? sessionRecordID

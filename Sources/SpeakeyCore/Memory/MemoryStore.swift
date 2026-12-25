@@ -204,7 +204,7 @@ public actor MemoryStore {
   public func remove(_ id: UUID) throws {
     try db.run("DELETE FROM terms WHERE id=?", [id.uuidString])
   }
-  public func observe(_ candidate: Term) throws -> Term? {
+  public func observe(_ candidate: Term, autoConfirm: Bool = false) throws -> Term? {
     guard let source = candidate.source else { throw MemoryError.invalid }
     return try db.transaction {
       if let row = try db.run(
@@ -212,6 +212,18 @@ public actor MemoryStore {
         [candidate.scope.rawValue, source]
       ).first {
         var existing = try decode(row)
+        if autoConfirm {
+          guard existing.origin == .auto_diff else { return nil }
+          if existing.pending || existing.word != candidate.word {
+            try db.run(
+              "UPDATE terms SET word=?, pending=0 WHERE id=?",
+              [candidate.word, existing.id.uuidString])
+            existing.word = candidate.word
+            existing.pending = false
+            return existing
+          }
+          return nil
+        }
         guard existing.pending, existing.origin == .auto_diff, existing.word == candidate.word
         else { return nil }
         try confirm(existing.id)
@@ -219,7 +231,7 @@ public actor MemoryStore {
         return existing
       }
       var new = candidate
-      new.pending = true
+      new.pending = !autoConfirm
       new.origin = .auto_diff
       try save(new)
       return new

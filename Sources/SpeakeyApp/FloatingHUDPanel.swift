@@ -526,17 +526,26 @@ struct AutoLearnToastView: View {
   var body: some View {
     let p = session.palette
     HStack(spacing: 6) {
-      Text("✦ 学会啦 · " + term.word).lineLimit(1).truncationMode(.middle)
+      Text("✦ 学会啦 · " + term.label).lineLimit(1).truncationMode(.middle)
+      if term.pending {
+        Button {
+          session.resolve(term, confirm: true)
+        } label: {
+          Text("确认").foregroundStyle(p.accentInk).padding(.horizontal, 5).frame(height: 18)
+            .background(p.accent, in: RoundedRectangle(cornerRadius: 3))
+        }.fixedSize()
+      }
       Button {
-        session.resolve(term, confirm: true)
+        session.resolve(term, confirm: false)
       } label: {
-        Text("确认").foregroundStyle(p.accentInk).padding(.horizontal, 5).frame(height: 18)
-          .background(p.accent, in: RoundedRectangle(cornerRadius: 3))
+        Text("撤销").foregroundStyle(term.pending ? p.ink : p.accentInk)
+          .padding(.horizontal, term.pending ? 0 : 5).frame(height: 18)
+          .background(
+            term.pending ? Color.clear : p.accent, in: RoundedRectangle(cornerRadius: 3))
       }.fixedSize()
-      Button("撤销") { session.resolve(term, confirm: false) }.fixedSize()
     }.font(.system(size: 10, weight: .bold)).padding(.horizontal, 9).frame(height: 30)
       .padding(.bottom, 6).comicBubble(p, fill: p.card, tail: 6, width: 1.9, offset: 2.75).frame(
-        maxWidth: 198)
+        maxWidth: 204)
   }
 }
 struct Island: View {

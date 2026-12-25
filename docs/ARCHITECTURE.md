@@ -46,9 +46,9 @@ MemoryStore 是 SQLite3 单写 actor，默认应用调用 open() 使用 ~/Librar
 
 ## 长口述防丢与极速双通道升级
 
-- **硬件采集与防弹录音保险箱 (`AudioCaptureEngine` + `StreamingAudioVault`)**：采用输入独占 CoreAudio AUHAL 512 帧切片（~10.6ms），前置 160ms `-90dBFS` 冷启动热底噪防吞首字、过滤苹果芯片冷启 DC 瞬态并实时追踪尾静默；从第 1 帧起在独立串行队列边录边增量落盘 `Recordings/<uuid>.part.wav`（最长支持 600 秒 / 10 分钟），停录原子封口为 `.wav`，启动时自动扫描修复异常退出残留 `.part.wav`。
-- **极速流式 ASR 与断线无缝接力 (`VolcSeedASRClient` + `ResilientASRSession`)**：火山 Seed-ASR 2.0 直连免代理并做 TLS 预热，开启 `enable_nonstream: true` 二遍精修、Gzip 上行压缩、60ms×3 首包快启与同应用 120s `dialog_ctx` 续接，解压改用动态流式分块消除每帧 2MB 内存分配；阿里云同样启用直连 `URLSession`；长口述超过 140 秒自动无缝旋转新连接，中途弱网断连锁定已定稿文本并最多 3 次自动重连，彻底断网则继续无损录盘并在停录后依次执行云端尾段补传 → 45 秒分片本地离线接管 → `pending_audio` 保险箱保全与一键「重新转写」。
-- **非破坏性双槽投机润色与豆包级排版 (`DualSlotSpeculativePolisher` + `LLMCorrectionClient` + `FloatingHUDPanel`)**：停录 `t=0ms` 瞬间拿实时流式草稿启动 Slot 1 润色，尾音变化并发开 Slot 2 对冲不杀 Slot 1，配合 4 白名单 0ms 守卫补丁复用；流式识别期间文字仅在手绘胶囊内部以单行 ~18ms/字丝滑推进、超宽时紧贴右侧四柱微型声浪并在左侧柔和渐隐（绝不提前污染或误写入外部输入框）；润色严格保持策略与效果正交——自定义润色风格仅替换 `<polish_style>` 文风排版效果层，绝不改变短句直通阈值、单句/多段路由或 `FaithfulnessGuard` 安全忠实度策略。
+- **硬件采集、气声增益与防弹录音保险箱 (`AudioCaptureEngine` + `WhisperSpeechConditioner` + `StreamingAudioVault`)**：采用输入独占 CoreAudio AUHAL 512 帧切片（~10.6ms），前置 160ms `-90dBFS` 冷启动热底噪防吞首字、过滤苹果芯片冷启 DC 瞬态并实时追踪尾静默；内置 `WhisperSpeechConditioner`（85 Hz 一阶低切消除空调/桌面低频轰鸣 + 高频辅音能量比气声检测 + 220 ms 尾音保持 + 最高 14× 动态平滑增益与软限幅），正常音量保持 `1.0×` 零失真、静默期零底噪放大；从第 1 帧起在独立串行队列边录边增量落盘 `Recordings/<uuid>.part.wav`（最长支持 600 秒 / 10 分钟），停录原子封口为 `.wav`，启动时自动扫描修复异常退出残留 `.part.wav`。
+- **极速流式 ASR、二遍气声救援与断线无缝接力 (`VolcSeedASRClient` + `ResilientASRSession`)**：火山 Seed-ASR 2.0 直连免代理并做 TLS 预热，开启 `enable_nonstream: true` 二遍精修、Gzip 上行压缩、60ms×3 首包快启与同应用 120s `dialog_ctx` 续接，解压改用动态流式分块消除每帧 2MB 内存分配；若工位极轻气声在流式一遍未触发云端 VAD，停录后自动对保险箱音频做二遍峰值归一化重算救援（纯静默空按则直接清理并按静音退出，绝不误报网络异常）；长口述超过 140 秒自动无缝旋转新连接，中途弱网断连锁定已定稿文本并最多 3 次自动重连，彻底断网则继续无损录盘并在停录后依次执行云端尾段补传 → 45 秒分片本地离线接管 → `pending_audio` 保险箱保全与一键「重新转写」。
+- **非破坏性双槽投机润色、聊天去标点味与人机共驾直学 (`DualSlotSpeculativePolisher` + `ChatPunctuationNormalizer` + `PassiveLearner`)**：停录 `t=0ms` 瞬间拿实时流式草稿启动 Slot 1 润色，尾音变化并发开 Slot 2 对冲不杀 Slot 1，配合 4 白名单 0ms 守卫补丁复用；流式识别期间文字仅在手绘胶囊内部以单行 ~18ms/字丝滑推进、超宽时紧贴右侧四柱微型声浪并在左侧柔和渐隐（绝不提前污染或误写入外部输入框）；在 `CHAT` 场景（微信、企微、飞书、钉钉、QQ、iMessage、Telegram、Discord、Slack 等）全路径（含短句直通、投机润色与离线接管）自动启用轻标点净化（去掉行末与句末正式句号 `。`、软化死板分号 `；`、短应答起手词改为空格自然停顿，保留问号/感叹号/版本号与 URL）；上屏后同时兼容原生 AX 区间与 Electron/微信 `kAXValueAttribute` 异步粘贴追踪，用户亲手纠正错词一次即自动转正写入个人词库（胶囊提供 3.6 秒一键撤销）；自定义润色风格仅替换 `<polish_style>` 文风排版效果层，绝不改变短句直通阈值、单句/多段路由或 `FaithfulnessGuard` 安全忠实度策略。
 
 | 表 | 写入与查询 |
 |---|---|

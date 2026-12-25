@@ -63,24 +63,72 @@ public enum InjectionOutcome: Equatable, Sendable {
 
   public func monitorEdit(of text: String, scope: Scope) async -> Term? {
     var owner: pid_t = 0
-    guard let focus, let selection, AXUIElementGetPid(focus, &owner) == .success, owner == pid,
-      stillFocused(), text.utf16.count <= 2048,
-      let count = Accessibility.value(focus, kAXNumberOfCharactersAttribute) as? Int,
-      Accessibility.substring(focus, selection.location, text.utf16.count) == text
+    guard let focus, AXUIElementGetPid(focus, &owner) == .success, owner == pid,
+      !text.isEmpty, text.utf16.count <= 2048
     else { return nil }
+
+    enum Anchor {
+      case parameterized(location: Int, initialTotalCount: Int)
+      case fullValue(prefix: String, suffix: String)
+    }
+
+    func resolveAnchor() -> Anchor? {
+      guard stillFocused() else { return nil }
+      if let selection,
+        let count = Accessibility.value(focus, kAXNumberOfCharactersAttribute) as? Int,
+        Accessibility.substring(focus, selection.location, text.utf16.count) == text
+      {
+        return .parameterized(location: selection.location, initialTotalCount: count)
+      }
+      // Fallback for Electron / Chromium / WeChat / WebView editors where parameterized range queries
+      // return nil while `kAXValueAttribute` exposes the text buffer cleanly.
+      guard let full = Accessibility.value(focus, kAXValueAttribute) as? String,
+        !full.isEmpty, full.utf16.count <= 8192, !Privacy.sensitive(full),
+        let range = full.range(of: text, options: .backwards)
+      else { return nil }
+      return .fullValue(prefix: String(full[..<range.lowerBound]), suffix: String(full[range.upperBound...]))
+    }
+
+    // Allow up to ~240ms for asynchronous Cmd+V paste events to settle into the target app's AX tree.
+    var anchor = resolveAnchor()
+    for _ in 0..<4 where anchor == nil && !Task.isCancelled {
+      try? await Task.sleep(for: .milliseconds(60))
+      anchor = resolveAnchor()
+    }
+    guard let anchor else { return nil }
+
+    func readCurrentSegment() -> String? {
+      switch anchor {
+      case .parameterized(let loc, let initialCount):
+        guard let newCount = Accessibility.value(focus, kAXNumberOfCharactersAttribute) as? Int,
+          let cursor = Accessibility.range(focus)
+        else { return nil }
+        let length = text.utf16.count + newCount - initialCount
+        guard length > 0, abs(length - text.utf16.count) <= 48,
+          cursor.location >= loc, cursor.location <= loc + length
+        else { return nil }
+        return Accessibility.substring(focus, loc, length)
+      case .fullValue(let prefix, let suffix):
+        guard let full = Accessibility.value(focus, kAXValueAttribute) as? String,
+          !full.isEmpty, full.utf16.count <= 8192,
+          full.hasPrefix(prefix), full.hasSuffix(suffix)
+        else { return nil }
+        let startIdx = full.index(full.startIndex, offsetBy: prefix.count)
+        let endIdx = full.index(full.endIndex, offsetBy: -suffix.count)
+        guard startIdx < endIdx else { return nil }
+        let slice = String(full[startIdx..<endIdx])
+        guard abs(slice.utf16.count - text.utf16.count) <= 48 else { return nil }
+        return slice
+      }
+    }
+
     let end = ContinuousClock.now.advanced(by: .seconds(12))
     var last = text
     var stable = 0
     while ContinuousClock.now < end && !Task.isCancelled {
       try? await Task.sleep(for: .milliseconds(300))
       guard !Task.isCancelled, ContinuousClock.now < end, stillFocused(),
-        let newCount = Accessibility.value(focus, kAXNumberOfCharactersAttribute) as? Int,
-        let cursor = Accessibility.range(focus)
-      else { return nil }
-      let length = text.utf16.count + newCount - count
-      guard length > 0, abs(length - text.utf16.count) <= 48,
-        cursor.location >= selection.location, cursor.location <= selection.location + length,
-        let edited = Accessibility.substring(focus, selection.location, length)
+        let edited = readCurrentSegment()
       else { return nil }
       if last != edited {
         last = edited

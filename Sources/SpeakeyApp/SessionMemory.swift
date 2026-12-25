@@ -146,6 +146,11 @@ extension Session {
     }
   }
 
+  func finalizeSceneText(_ text: String, scene: Scope) -> String {
+    let omit = styles.first { $0.scope == scene }?.omitTrailingPeriod ?? (scene == .CHAT)
+    return ChatPunctuationNormalizer.normalize(text, scope: scene, omitTrailingPeriod: omit)
+  }
+
   func listen(_ injector: TextInjector, _ text: String, scene: Scope) {
     guard let database else { return }
     listener?.cancel()
@@ -153,13 +158,13 @@ extension Session {
       guard let candidate = await injector.monitorEdit(of: text, scope: scene), !Task.isCancelled
       else { return }
       do {
-        guard let found = try await database.observe(candidate) else { return }
+        guard let found = try await database.observe(candidate, autoConfirm: true) else { return }
         try await refreshTerms(database)
-        guard !Task.isCancelled, idle, found.pending else { return }
+        guard !Task.isCancelled, idle else { return }
         learned = found
         if panel == nil { panel = FloatingHUDPanel(self) }
         panel?.displayIsland(interactive: true)
-        try? await Task.sleep(for: .milliseconds(2500))
+        try? await Task.sleep(for: .milliseconds(3600))
         if learned?.id == found.id {
           learned = nil
           if idle { panel?.hideIsland() }
@@ -174,23 +179,25 @@ extension Session {
   ) async throws -> String {
     guard prefs.polishing, let primary = prefs.models.first(where: { $0.id == prefs.main }) else {
       if force { throw SpeechError.credentials }
-      return pass.text
+      return finalizeSceneText(pass.text, scene: scene)
     }
     // Custom polish style affects ONLY polish effect, NEVER bypass/routing strategy.
-    if !force && pass.bypass(prefs.threshold) { return pass.text }
+    if !force && pass.bypass(prefs.threshold) {
+      return finalizeSceneText(pass.text, scene: scene)
+    }
     let style = styles.first { $0.scope == scene }
     let request = CorrectionRequest(
       pass: pass, snapshot: reference, style: style, words: words, recentContext: recentContext)
     let compact = CorrectionRequest.isCompactSingleClause(pass.text)
-    var result = try await LLMCorrectionClient(store: keys).correct(
+    let result = try await LLMCorrectionClient(store: keys).correct(
       request.xmlUserContent(), primary: primary,
       fallback: prefs.models.first { $0.id == prefs.backup },
       style: CorrectionRequest.doubaoSystemPrompt(prefs.customPolishPrompt, compact: compact),
       threshold: 0)
-    if style?.omitTrailingPeriod == true && result.last == "。" { result.removeLast() }
-    return FaithfulnessGuard.checked(
+    let checked = FaithfulnessGuard.checked(
       result, against: pass.text, preserveCode: style?.preserveCodeTokens ?? false,
       allowedIdentifiers: request.allowedIdentifiers)
+    return finalizeSceneText(checked, scene: scene)
   }
 
   func repolish(_ item: Record) {
@@ -262,6 +269,7 @@ extension Session {
             // Keep local Pass1 output if LLM is unreachable.
           }
         }
+        finalText = finalizeSceneText(finalText, scene: item.scope)
         try await database.updateTranscript(
           item.id, raw: raw, pass1: pass.text, result: finalText,
           fixes: pass.fixes, hits: pass.hits, pendingAudio: false)

@@ -278,14 +278,20 @@ public struct ContextOptions: Equatable, Sendable {
       identifiers: Array(tokens.prefix(40)), filename: filename, workspace: workspace)
   }
   public nonisolated static func scope(_ id: String, _ name: String) -> Scope {
-    let target = (id + " " + name).lowercased()
+    let lowerID = id.lowercased()
+    let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lowerName = cleanName.lowercased()
+    let target = lowerID + " " + lowerName
     if ["cursor", "vscode", "visual studio code", "xcode", "terminal", "iterm"].contains(
       where: target.contains)
     {
       return .CODE
     }
-    if ["wechat", "微信", "飞书", "lark", "feishu", "slack", "dingtalk", "钉钉"].contains(
-      where: target.contains)
+    if [
+      "wechat", "微信", "企业微信", "wecom", "wxwork", "飞书", "lark", "feishu", "slack",
+      "dingtalk", "钉钉", "tencent.qq", "telegram", "discord", "whatsapp", "mobilesms",
+    ].contains(where: target.contains)
+      || lowerName == "qq" || lowerName == "messages" || cleanName == "信息"
     {
       return .CHAT
     }
