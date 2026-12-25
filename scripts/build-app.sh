@@ -5,7 +5,7 @@ mode=${1:-release}
 case "$mode" in debug|release) ;; *) echo 'usage: build-app.sh [debug|release]' >&2; exit 2;; esac
 version="${SPEAKEY_VERSION:-0.3.0}"
 build_num="${SPEAKEY_BUILD:-1}"
-update_repo="${SPEAKEY_UPDATE_REPO:-}"
+update_repo="${SPEAKEY_UPDATE_REPO:-Basic-XYZ/speakey}"
 swift build -c "$mode" --product Speakey
 bin=$(swift build -c "$mode" --show-bin-path)
 app=build/Speakey.app
