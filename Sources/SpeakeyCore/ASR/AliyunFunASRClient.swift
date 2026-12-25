@@ -1,18 +1,29 @@
 import Foundation
 
 public struct AliyunFunASRClient: StreamingProvider {
+  static let socketSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.connectionProxyDictionary = [:]
+    config.timeoutIntervalForRequest = 6
+    config.timeoutIntervalForResource = 300
+    return URLSession(configuration: config)
+  }()
+
   let key: String, workspace: String, vocabulary: String, qwen: Bool
   let hotwords: [String]
+  let onPartial: (@Sendable (String, Bool) -> Void)?
   let id = UUID().uuidString.replacingOccurrences(of: "-", with: "")
   public init(
     key: String, workspace: String = "", vocabulary: String = "",
-    hotwords: [String] = [], qwen: Bool = false
+    hotwords: [String] = [], qwen: Bool = false,
+    onPartial: (@Sendable (String, Bool) -> Void)? = nil
   ) {
     self.hotwords = hotwords
     self.key = key
     self.workspace = workspace
     self.vocabulary = vocabulary
     self.qwen = qwen
+    self.onPartial = onPartial
   }
   func request() throws -> URLRequest {
     guard !key.isEmpty else { throw SpeechError.credentials }
@@ -97,16 +108,21 @@ public struct AliyunFunASRClient: StreamingProvider {
       switch event {
       case "session.finished", "task-finished": return result + partial
       case "conversation.item.input_audio_transcription.completed":
-        result += value["transcript"] as? String ?? ""
+        let piece = value["transcript"] as? String ?? ""
+        result += piece
+        if !result.isEmpty { onPartial?(result, true) }
       case "result-generated":
         if let output = (value["payload"] as? JSON)?["output"] as? JSON,
           let sentence = output["sentence"] as? JSON, let text = sentence["text"] as? String
         {
           partial = text
-          if sentence["sentence_end"] as? Bool == true || sentence["end_time"] is NSNumber {
+          let ended = sentence["sentence_end"] as? Bool == true || sentence["end_time"] is NSNumber
+          if ended {
             result += text
             partial = ""
           }
+          let combined = result + partial
+          if !combined.isEmpty { onPartial?(combined, ended) }
         }
       default: continue
       }

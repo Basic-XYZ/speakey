@@ -28,8 +28,7 @@ import SwiftUI
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
       ) { _ in
-        session.stopPermissionWatch()
-        session.restorePlayback(wait: true)
+        session.shutdownSafely()
       }
     }.defaultSize(width: 1100, height: 790).windowStyle(.hiddenTitleBar)
     MenuBarExtra {
@@ -39,7 +38,7 @@ import SwiftUI
       }
       Button("模拟试说") { session.simulate() }.disabled(!session.idle)
       Button("退出 Speakey") {
-        session.restorePlayback(wait: true)
+        session.shutdownSafely()
         NSApp.terminate(nil)
       }.keyboardShortcut("q")
     } label: {

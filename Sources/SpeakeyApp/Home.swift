@@ -9,6 +9,20 @@ struct Home: View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) { status }.padding(.vertical, 2)
     }
+    if let firstPending = s.pendingAudioRecords.first {
+      HStack(spacing: 10) {
+        Image(systemName: "waveform.badge.exclamationmark").font(.headline)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("有 \(s.pendingAudioRecords.count) 段已保全录音待转写").font(.subheadline.bold())
+          Text("断网或异常退出未丢字，联网后一键找回并复制到剪贴板").font(.caption).foregroundStyle(p.sub)
+        }
+        Spacer()
+        Button(s.retranscribing.contains(firstPending.id) ? "转写中…" : "一键转写") {
+          s.retryTranscribe(firstPending)
+        }.chip(p, true).disabled(s.retranscribing.contains(firstPending.id))
+        Button("查看") { s.page = 1 }.chip(p)
+      }.card(p)
+    }
     hero
       .task {
         if let last = stats.last7Days.last, !Calendar.current.isDateInToday(last.date) {

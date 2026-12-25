@@ -44,6 +44,46 @@ public struct LocalOfflineASRProvider: ASRProvider {
     case .whisper: return .whisper
     }
   }
+  /// Maximum single-chunk PCM duration (`45 s = 1,440,000 B`) fed into offline engines so multi-minute
+  /// long-form recordings never hit Apple Speech's ~60s limit or external adapter memory/timeout caps.
+  public static let offlineChunkBytes = 45 * 16_000 * 2
+
+  public func transcribePCM(_ pcm: Data) async throws -> String {
+    guard !pcm.isEmpty, pcm.count % 2 == 0 else { throw SpeechError.silence }
+    let mode = preferred
+    await notify(mode)
+    if pcm.count <= Self.offlineChunkBytes {
+      return try await recognizeSingleChunk(pcm, mode: mode)
+    }
+    var parts: [String] = []
+    var offset = 0
+    while offset < pcm.count {
+      try Task.checkCancellation()
+      let end = min(pcm.count, offset + Self.offlineChunkBytes)
+      let chunk = Data(pcm[offset..<end])
+      offset = end
+      do {
+        let piece = try await recognizeSingleChunk(chunk, mode: mode)
+        if !piece.isEmpty { parts.append(piece) }
+      } catch SpeechError.silence {
+        continue
+      }
+    }
+    let joined = parts.joined()
+    guard !joined.isEmpty else { throw SpeechError.silence }
+    return joined
+  }
+
+  private func recognizeSingleChunk(_ pcm: Data, mode: LocalMode) async throws -> String {
+    if mode != .apple, let model, let adapter {
+      do { return try await Self.run(adapter, model.directory, pcm) } catch {
+        try Task.checkCancellation()
+        await notify(.apple)
+      }
+    }
+    return try await apple(pcm)
+  }
+
   public func transcribe(_ audio: AudioStream) async throws -> String {
     let mode = preferred
     await notify(mode)
@@ -56,13 +96,7 @@ public struct LocalOfflineASRProvider: ASRProvider {
     }
     try Task.checkCancellation()
     guard !pcm.isEmpty, pcm.count % 2 == 0 else { throw SpeechError.silence }
-    if mode != .apple, let model, let adapter {
-      do { return try await Self.run(adapter, model.directory, pcm) } catch {
-        try Task.checkCancellation()
-        await notify(.apple)
-      }
-    }
-    return try await apple(pcm)
+    return try await recognizeSingleChunk(pcm, mode: mode)
   }
   // The selected executable receives the verified model directory as its sole argument,
   // signed 16-bit LE PCM on stdin, and returns only the transcript on stdout.

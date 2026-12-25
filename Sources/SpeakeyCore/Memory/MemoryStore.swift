@@ -34,13 +34,13 @@ private final class Database {
     try run("PRAGMA foreign_keys=ON")
     try transaction {
       let version = try run("PRAGMA user_version")[0][0]
-      guard ["0", "1", "2"].contains(version) else { throw MemoryError.version }
+      guard ["0", "1", "2", "3"].contains(version) else { throw MemoryError.version }
       if version == "0" {
         for statement in Self.v1 { try run(statement) }
         for style in StyleProfile.defaults { try save(style) }
         try run("PRAGMA user_version=1")
       }
-      if version != "2" {
+      if version == "0" || version == "1" {
         try run("ALTER TABLE records ADD COLUMN app_name TEXT NOT NULL DEFAULT ''")
         for row in try run("SELECT DISTINCT bundle_id FROM records") {
           try run(
@@ -49,6 +49,11 @@ private final class Database {
         }
         try run("CREATE INDEX by_application ON records(app_name,created_ms DESC)")
         try run("PRAGMA user_version=2")
+      }
+      if version != "3" {
+        try run("ALTER TABLE records ADD COLUMN pending_audio INTEGER NOT NULL DEFAULT 0")
+        try run("CREATE INDEX by_pending_audio ON records(pending_audio,created_ms DESC)")
+        try run("PRAGMA user_version=3")
       }
     }
   }
@@ -224,11 +229,11 @@ public actor MemoryStore {
     let fixes = String(decoding: try JSONEncoder().encode(r.fixes), as: UTF8.self)
     try db.transaction {
       try db.run(
-        "INSERT INTO records VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+        "INSERT INTO records VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
         [
           r.id.uuidString, r.raw, r.pass1, r.result, r.scope.rawValue, r.bundleID,
           String(r.latencyMS), fixes, r.date.ms, String(r.seconds),
-          Record.applicationName(r.appName, bundleID: r.bundleID),
+          Record.applicationName(r.appName, bundleID: r.bundleID), r.pendingAudio.bit,
         ])
       guard sqlite3_changes(db.db) == 1 else { return }
       for id in hits {
@@ -242,6 +247,52 @@ public actor MemoryStore {
   public func updateResult(_ id: UUID, _ result: String) throws {
     try db.run("UPDATE records SET result=? WHERE id=?", [result, id.uuidString])
   }
+  public func updateTranscript(
+    _ id: UUID, raw: String, pass1: String, result: String, fixes: [AppliedFix],
+    hits: Set<UUID> = [], pendingAudio: Bool = false
+  ) throws {
+    let encodedFixes = String(decoding: try JSONEncoder().encode(fixes), as: UTF8.self)
+    let nowMS = Date().ms
+    try db.transaction {
+      try db.run(
+        "UPDATE records SET raw=?,pass1=?,result=?,applied_fixes_json=?,pending_audio=? WHERE id=?",
+        [raw, pass1, result, encodedFixes, pendingAudio.bit, id.uuidString])
+      for termID in hits {
+        try db.run(
+          "INSERT OR IGNORE INTO record_hits VALUES(?,?)", [id.uuidString, termID.uuidString])
+        if sqlite3_changes(db.db) == 1 {
+          try db.run(
+            "UPDATE terms SET hits=hits+1,last_hit_ms=max(last_hit_ms,CAST(? AS INTEGER)) WHERE id=?",
+            [nowMS, termID.uuidString])
+        }
+      }
+    }
+  }
+  public func pendingAudioRecords(limit: Int = 20) throws -> [Record] {
+    try db.run(
+      "SELECT * FROM records WHERE pending_audio=1 ORDER BY created_ms DESC,rowid DESC LIMIT ?",
+      [String(max(0, limit))]
+    ).map(decodeRecord)
+  }
+  /// Returns up to `limit` fresh non-pending outputs from the SAME app within `maxAgeSeconds` (default 120s),
+  /// ordered oldest-to-newest for Seed-ASR `dialog_ctx` and LLM `<recent_context>` continuity.
+  public func recentOutputs(
+    bundleID: String, maxAgeSeconds: TimeInterval = 120, limit: Int = 2, now: Date = Date()
+  ) throws -> [String] {
+    let cleanBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanBundle.isEmpty, limit > 0 else { return [] }
+    let cutoff = now.addingTimeInterval(-maxAgeSeconds)
+    let rows = try db.run(
+      """
+      SELECT result FROM records
+      WHERE pending_audio=0 AND lower(bundle_id)=lower(?) AND created_ms>=?
+      ORDER BY created_ms DESC,rowid DESC LIMIT ?
+      """,
+      [cleanBundle, cutoff.ms, String(limit)])
+    return rows.map { $0[0].trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+      .reversed()
+  }
   public func statistics(now: Date = Date()) throws -> Statistics {
     let calendar = Calendar.current
     let start = calendar.startOfDay(for: now)
@@ -252,7 +303,7 @@ public actor MemoryStore {
         let next = calendar.date(byAdding: .day, value: 1, to: day)
       else { throw MemoryError.invalid }
       let row = try db.run(
-        "SELECT coalesce(sum(length(result)),0),coalesce(sum(raw<>result),0),coalesce(sum(seconds),0) FROM records WHERE created_ms>=? AND created_ms<?",
+        "SELECT coalesce(sum(length(result)),0),coalesce(sum(raw<>result),0),coalesce(sum(seconds),0) FROM records WHERE pending_audio=0 AND created_ms>=? AND created_ms<?",
         [day.ms, next.ms])[0]
       result.daily[index] = Int(row[0]) ?? 0
       result.corrections += Int(row[1]) ?? 0
@@ -276,7 +327,7 @@ public actor MemoryStore {
     let rows = try db.run(
       """
       SELECT min(created_ms),sum(length(result)),sum(seconds),sum(raw<>result)
-      FROM records GROUP BY date(created_ms/1000.0,'unixepoch','localtime')
+      FROM records WHERE pending_audio=0 GROUP BY date(created_ms/1000.0,'unixepoch','localtime')
       """)
     for row in rows {
       guard let chars = Int(row[1]), let duration = Double(row[2]), let changes = Int(row[3]) else {
@@ -291,6 +342,23 @@ public actor MemoryStore {
     return VoiceProgression(
       now: now, calendar: calendar, days: days,
       todaySeconds: todaySeconds, totalSeconds: seconds, corrections: corrections)
+  }
+
+  private func decodeRecord(_ row: [String]) throws -> Record {
+    guard row.count >= 11, let id = UUID(uuidString: row[0]), let scope = Scope(rawValue: row[4]),
+      let seconds = Double(row[9]), let latency = Int(row[6])
+    else { throw MemoryError.invalid }
+    var record = Record(
+      row[1], row[3], scope, seconds: seconds,
+      pendingAudio: row.count >= 12 && row[11] == "1")
+    record.pass1 = row[2]
+    record.id = id
+    record.bundleID = row[5]
+    record.appName = row[10]
+    record.latencyMS = latency
+    record.date = Date(ms: row[8])
+    record.fixes = try JSONDecoder().decode([AppliedFix].self, from: Data(row[7].utf8))
+    return record
   }
 
   public func history(
@@ -317,20 +385,7 @@ public actor MemoryStore {
     return try db.run(
       "SELECT * FROM records" + filter + " ORDER BY created_ms DESC,rowid DESC LIMIT ? OFFSET ?",
       args + [String(max(0, limit)), String(max(0, offset))]
-    ).map { row in
-      guard let id = UUID(uuidString: row[0]), let scope = Scope(rawValue: row[4]),
-        let seconds = Double(row[9]), let latency = Int(row[6])
-      else { throw MemoryError.invalid }
-      var record = Record(row[1], row[3], scope, seconds: seconds)
-      record.pass1 = row[2]
-      record.id = id
-      record.bundleID = row[5]
-      record.appName = row[10]
-      record.latencyMS = latency
-      record.date = Date(ms: row[8])
-      record.fixes = try JSONDecoder().decode([AppliedFix].self, from: Data(row[7].utf8))
-      return record
-    }
+    ).map(decodeRecord)
   }
   public func save(_ style: StyleProfile) throws { try db.save(style) }
   public func styles() throws -> [StyleProfile] {

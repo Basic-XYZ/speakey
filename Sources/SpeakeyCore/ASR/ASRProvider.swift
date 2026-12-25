@@ -57,13 +57,19 @@ func streamingDeadline(
 extension StreamingProvider {
   static var socketSession: URLSession { .shared }
 
+  /// 60ms fast-start packet size (`1920 B`) for the first 3 frames to shave first-word latency,
+  /// then 100ms steady bidirectional cadence (`3200 B`).
+  static var fastStartPacketCount: Int { 3 }
+  static var fastStartPacketBytes: Int { 1920 }
+  static var steadyPacketBytes: Int { 3200 }
+
   public func transcribe(_ audio: AudioStream) async throws -> String {
     let socket = Self.socketSession.webSocketTask(with: try request())
     socket.resume()
     defer { socket.cancel(with: .normalClosure, reason: nil) }
     let cancel: @Sendable () -> Void = { socket.cancel() }
     return try await withTaskCancellationHandler {
-      try await streamingDeadline(.seconds(10), cancel: cancel) { try await begin(socket) }
+      try await streamingDeadline(.seconds(8), cancel: cancel) { try await begin(socket) }
       return try await withThrowingTaskGroup(of: String?.self) { tasks in
         defer {
           tasks.cancelAll()
@@ -72,19 +78,25 @@ extension StreamingProvider {
         tasks.addTask { try await receive(socket) }
         tasks.addTask {
           var buffer = Data()
+          var sentCount = 0
           for try await chunk in audio {
             try Task.checkCancellation()
             buffer.append(chunk)
-            while buffer.count >= 3200 {
-              let frame = Data(buffer.prefix(3200))
-              try await streamingDeadline(.seconds(10), cancel: cancel) {
+            while true {
+              let packetBytes =
+                sentCount < Self.fastStartPacketCount
+                ? Self.fastStartPacketBytes : Self.steadyPacketBytes
+              guard buffer.count >= packetBytes else { break }
+              let frame = Data(buffer.prefix(packetBytes))
+              try await streamingDeadline(.seconds(8), cancel: cancel) {
                 try await send(socket, frame)
               }
-              buffer.removeFirst(3200)
+              buffer.removeFirst(packetBytes)
+              sentCount += 1
             }
           }
           let tail = buffer
-          try await streamingDeadline(.seconds(10), cancel: cancel) {
+          try await streamingDeadline(.seconds(8), cancel: cancel) {
             if !tail.isEmpty { try await send(socket, tail) }
             try await finish(socket)
           }

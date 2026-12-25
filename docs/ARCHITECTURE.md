@@ -42,7 +42,13 @@ ContextHarvester 每约 650 ms 在后台读取前台应用。主线程只调度�
 
 ### 持久化
 
-MemoryStore 是 SQLite3 单写 actor，默认应用调用 open() 使用 ~/Library/Application Support/Speakey/memory.sqlite。测试传路径或使用 :memory:。启用 WAL 和外键，通过 user_version 在事务中顺序迁移 v0 → v1 → v2。v2 新增 app_name TEXT NOT NULL DEFAULT '' 并回填 bundle_id 末段或「其他应用」，建立应用名和时间联合索引。所有输入绑定参数，UUID 用 TEXT，时间为 UTC 毫秒。上下文快照、录音和密钥不写数据库，听写记录按本地明文保存。
+MemoryStore 是 SQLite3 单写 actor，默认应用调用 open() 使用 ~/Library/Application Support/Speakey/memory.sqlite。测试传路径或使用 :memory:。启用 WAL 和外键，通过 user_version 在事务中顺序迁移 v0 → v1 → v2 → v3。v2 新增 app_name TEXT NOT NULL DEFAULT '' 并回填 bundle_id 末段或「其他应用」，建立应用名和时间联合索引；v3 新增 pending_audio INTEGER NOT NULL DEFAULT 0，用于标识断网或异常退出后保全在本地 WAV 保险箱的待转写记录（统计与成长进度自动排除未转写占位项，重转成功后转正计入）。所有输入绑定参数，UUID 用 TEXT，时间为 UTC 毫秒。上下文快照、录音和密钥不写数据库，听写记录按本地明文保存。
+
+## 长口述防丢与极速双通道升级
+
+- **硬件采集与防弹录音保险箱 (`AudioCaptureEngine` + `StreamingAudioVault`)**：采用输入独占 CoreAudio AUHAL 512 帧切片（~10.6ms），前置 160ms `-90dBFS` 冷启动热底噪防吞首字、过滤苹果芯片冷启 DC 瞬态并实时追踪尾静默；从第 1 帧起在独立串行队列边录边增量落盘 `Recordings/<uuid>.part.wav`（最长支持 600 秒 / 10 分钟），停录原子封口为 `.wav`，启动时自动扫描修复异常退出残留 `.part.wav`。
+- **极速流式 ASR 与断线无缝接力 (`VolcSeedASRClient` + `ResilientASRSession`)**：火山 Seed-ASR 2.0 直连免代理并做 TLS 预热，开启 `enable_nonstream: true` 二遍精修、Gzip 上行压缩、60ms×3 首包快启与同应用 120s `dialog_ctx` 续接，解压改用动态流式分块消除每帧 2MB 内存分配；阿里云同样启用直连 `URLSession`；长口述超过 140 秒自动无缝旋转新连接，中途弱网断连锁定已定稿文本并最多 3 次自动重连，彻底断网则继续无损录盘并在停录后依次执行云端尾段补传 → 45 秒分片本地离线接管 → `pending_audio` 保险箱保全与一键「重新转写」。
+- **非破坏性双槽投机润色与豆包级排版 (`DualSlotSpeculativePolisher` + `LLMCorrectionClient`)**：停录 `t=0ms` 瞬间拿实时流式草稿启动 Slot 1 润色，尾音变化并发开 Slot 2 对冲不杀 Slot 1，配合 4 白名单 0ms 守卫补丁复用；采用 100% 静态 XML System Prompt + 1-turn Few-Shot 防作答锚定命中 KV Prefix Cache，录音期每 5.5 秒保活 HTTP/2，按句长动态路由轻量/格式塔结构化提示词并按原文长度动态放宽长文超时（8–24s）与 `max_tokens`（最高 4096）；`FaithfulnessGuard` 放行中文→阿拉伯数字 ITN 与显式改口折叠，同时守住 URL、版本号、反引号代码、反翻译与无改口数字防篡改底线。
 
 | 表 | 写入与查询 |
 |---|---|

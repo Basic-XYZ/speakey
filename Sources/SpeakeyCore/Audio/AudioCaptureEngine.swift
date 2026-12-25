@@ -4,18 +4,29 @@ import AudioToolbox
 import CoreAudio
 import IOKit
 
-/// Resamples Float32 mono audio at the hardware microphone rate to 16 kHz Int16 mono PCM
-/// and publishes 16-band Goertzel levels to `AudioLevelBus`.
+/// Resamples Float32 mono audio at the hardware microphone rate to 16 kHz Int16 mono PCM,
+/// filters Apple Silicon cold-start DC transients, tracks trailing silence for fast ASR finalization,
+/// dual-writes straight to an optional crash-safe `StreamingAudioVault`, and publishes 16-band Goertzel levels.
 private final class PCMConverter: @unchecked Sendable {
   let inputFormat: AVAudioFormat
   let outputFormat: AVAudioFormat
   let converter: AVAudioConverter
   let sink: AsyncThrowingStream<Data, Error>.Continuation
   let bus: AudioLevelBus
+  let vault: StreamingAudioVault?
+
+  private let vadLock = NSLock()
+  private var filterColdStartDC: Bool
+  private var sawZeroFloor = false
+  private var startedAt = Date()
+  private var hasDetectedSpeech = false
+  private var consecutiveSilentSamples = 0
 
   init(
     sampleRate: Double, bus: AudioLevelBus,
-    sink: AsyncThrowingStream<Data, Error>.Continuation
+    sink: AsyncThrowingStream<Data, Error>.Continuation,
+    vault: StreamingAudioVault? = nil,
+    filterColdStartDC: Bool = false
   ) throws {
     guard
       let input = AVAudioFormat(
@@ -29,10 +40,47 @@ private final class PCMConverter: @unchecked Sendable {
     self.converter = converter
     self.bus = bus
     self.sink = sink
+    self.vault = vault
+    self.filterColdStartDC = filterColdStartDC
+  }
+
+  var trailingSilenceSeconds: Double {
+    vadLock.lock()
+    defer { vadLock.unlock() }
+    guard hasDetectedSpeech else { return 0 }
+    return Double(consecutiveSilentSamples) / 16_000.0
+  }
+
+  func emitColdStartPreRoll() {
+    let preRoll = AudioCaptureEngine.coldStartLeadingSilencePCM16()
+    guard !preRoll.isEmpty else { return }
+    vault?.append(preRoll)
+    _ = sink.yield(preRoll)
   }
 
   func accept(_ samples: UnsafePointer<Float>, count: Int) {
-    guard count > 0,
+    guard count > 0 else { return }
+    var sumSq: Float = 0
+    for i in 0..<count {
+      let s = samples[i]
+      sumSq += s * s
+    }
+    let rms = sqrt(sumSq / Float(count))
+
+    // Apple Silicon built-in mic emits ~100ms power-on DC decay + ~80ms zero-floor mute before real audio.
+    if filterColdStartDC {
+      let elapsedMs = Date().timeIntervalSince(startedAt) * 1000.0
+      if rms < 0.000_02 { sawZeroFloor = true }
+      let unmutedAfterZero = sawZeroFloor && rms >= 0.000_15
+      let strongImmediateSpeech = rms >= 0.008
+      if unmutedAfterZero || strongImmediateSpeech || elapsedMs >= 245.0 {
+        filterColdStartDC = false
+      } else {
+        return
+      }
+    }
+
+    guard
       let inBuf = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(count)),
       let dst = inBuf.floatChannelData?[0]
     else { return }
@@ -61,10 +109,22 @@ private final class PCMConverter: @unchecked Sendable {
     let outCount = Int(pcm.frameLength)
     guard outCount > 0, let int16 = pcm.int16ChannelData?[0] else { return }
     defer { withExtendedLifetime(pcm) {} }
-    bus.publish(Self.spectrum(UnsafeBufferPointer(start: int16, count: outCount)))
-    if case .dropped = sink.yield(Data(bytes: int16, count: outCount * 2)) {
-      sink.finish(throwing: URLError(.dataLengthExceedsMaximum))
+
+    let isVoice = rms > 0.0032
+    vadLock.lock()
+    if isVoice {
+      hasDetectedSpeech = true
+      consecutiveSilentSamples = 0
+    } else if hasDetectedSpeech {
+      consecutiveSilentSamples += outCount
     }
+    vadLock.unlock()
+
+    bus.publish(Self.spectrum(UnsafeBufferPointer(start: int16, count: outCount)))
+    let data = Data(bytes: int16, count: outCount * 2)
+    // Always persist to the local crash-safe vault FIRST; never let network backpressure kill capture.
+    vault?.append(data)
+    _ = sink.yield(data)
   }
 
   // Goertzel bins spaced across the speech spectrum.
@@ -183,6 +243,20 @@ private final class DirectAUHALCapture: @unchecked Sendable {
     }
     guard st == noErr else { throw fail("设置麦克风采集流格式失败", st) }
 
+    // Request a low-latency 512-frame (~10.6ms @ 48kHz) HAL slice instead of macOS's default 42–85ms quantum.
+    var desiredFrames: UInt32 = 512
+    for scope in [kAudioDevicePropertyScopeInput, kAudioObjectPropertyScopeGlobal] {
+      var frameAddr = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyBufferFrameSize,
+        mScope: scope,
+        mElement: kAudioObjectPropertyElementMain)
+      if AudioObjectSetPropertyData(
+        deviceID, &frameAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &desiredFrames) == noErr
+      {
+        break
+      }
+    }
+
     var maxFrames: UInt32 = 0
     var maxFramesSize = UInt32(MemoryLayout<UInt32>.size)
     if AudioUnitGetProperty(
@@ -235,11 +309,12 @@ private final class DirectAUHALCapture: @unchecked Sendable {
 
   func stopAndDispose() {
     guard let unit = audioUnit else { return }
-    audioUnit = nil
+    // Stop AUHAL synchronously BEFORE clearing callbacks/handles so no in-flight render thread races.
     isRunning = false
     AudioOutputUnitStop(unit)
     AudioUnitUninitialize(unit)
     AudioComponentInstanceDispose(unit)
+    audioUnit = nil
     onSamples = nil
   }
 
@@ -321,11 +396,24 @@ private enum CaptureError: LocalizedError {
 
 @MainActor public final class AudioCaptureEngine {
   private var directCapture: DirectAUHALCapture?
+  private var activeConverter: PCMConverter?
   private var sink: AsyncThrowingStream<Data, Error>.Continuation?
   public let bus = AudioLevelBus()
   public private(set) var activeDeviceID: AudioDeviceID = kAudioObjectUnknown
   public private(set) var usedBluetoothBypass = false
+  public var trailingSilenceSeconds: Double { activeConverter?.trailingSilenceSeconds ?? 0 }
   public init() {}
+
+  /// 160ms of `-90 dBFS` (`±1 LSB`) thermal silence prepended at cold start in <0.02ms RAM
+  /// so streaming cloud VAD always sees a clean silence→speech edge and never clips opening consonants.
+  public nonisolated static func coldStartLeadingSilencePCM16(durationMs: Int = 160) -> Data {
+    let sampleCount = max(0, (16_000 * durationMs) / 1000)
+    var samples = [Int16](repeating: 0, count: sampleCount)
+    for i in 0..<sampleCount {
+      samples[i] = (i & 1) == 0 ? 1 : -1
+    }
+    return samples.withUnsafeBytes { Data($0) }
+  }
 
   nonisolated static func validInput(rate: Double, channels: UInt32) -> Bool {
     (8000...384000).contains(rate) && channels > 0
@@ -456,20 +544,27 @@ private enum CaptureError: LocalizedError {
     return nil
   }
 
-  public func start() throws -> AsyncThrowingStream<Data, Error> {
+  public func start(vault: StreamingAudioVault? = nil) throws -> AsyncThrowingStream<Data, Error> {
     guard sink == nil else { throw URLError(.resourceUnavailable) }
     guard let target = Self.resolveInputDevice() else { throw CaptureError.inputChanged }
+    // Generous buffer prevents transient network stalls from ever throwing an overflow error.
     let (stream, end) = AsyncThrowingStream<Data, Error>.makeStream(
-      bufferingPolicy: .bufferingOldest(300))
+      bufferingPolicy: .bufferingOldest(2400))
 
+    let isBuiltIn = Self.transportType(of: target.id) == kAudioDeviceTransportTypeBuiltIn
     var converter: PCMConverter?
     let capture: DirectAUHALCapture
     do {
       capture = try DirectAUHALCapture(deviceID: target.id) { samples, count in
         converter?.accept(samples, count: count)
       }
-      converter = try PCMConverter(sampleRate: capture.sampleRate, bus: bus, sink: end)
+      let created = try PCMConverter(
+        sampleRate: capture.sampleRate, bus: bus, sink: end,
+        vault: vault, filterColdStartDC: isBuiltIn)
+      converter = created
+      created.emitColdStartPreRoll()
       try capture.start()
+      activeConverter = created
     } catch {
       end.finish()
       throw error
@@ -485,6 +580,7 @@ private enum CaptureError: LocalizedError {
     guard let sink else { return }
     directCapture?.stopAndDispose()
     directCapture = nil
+    activeConverter = nil
     activeDeviceID = kAudioObjectUnknown
     usedBluetoothBypass = false
     sink.finish()

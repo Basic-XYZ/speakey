@@ -313,15 +313,34 @@ public enum InjectionOutcome: Equatable, Sendable {
     return route
   }
 
-  /// Best-effort snapshot of the user's current clipboard items — never throws on promised/lazy
-  /// types (images, Finder files, WebKit rich types) whose `data(forType:)` may return nil.
-  static func snapshotClipboard(_ board: NSPasteboard) -> [NSPasteboardItem] {
-    (board.pasteboardItems ?? []).compactMap { item in
+  /// Bounded (`8 MiB`) best-effort snapshot of the user's current clipboard items — prioritizes
+  /// compact types first and skips huge raw TIFF blobs so screenshots never stall the main thread.
+  static func snapshotClipboard(_ board: NSPasteboard, maxTotalBytes: Int = 8 * 1024 * 1024)
+    -> [NSPasteboardItem]
+  {
+    var remaining = maxTotalBytes
+    let preferredFirst: Set<NSPasteboard.PasteboardType> = [
+      .string, .rtf, .html, .URL, .fileURL, .png,
+    ]
+    return (board.pasteboardItems ?? []).compactMap { item in
       let copy = NSPasteboardItem()
       var copiedAny = false
-      for type in item.types {
-        if let data = item.data(forType: type), copy.setData(data, forType: type) {
+      var hasCompactImage = false
+      let orderedTypes = item.types.sorted { a, b in
+        let aPref = preferredFirst.contains(a)
+        let bPref = preferredFirst.contains(b)
+        if aPref != bPref { return aPref }
+        return a.rawValue < b.rawValue
+      }
+      for type in orderedTypes {
+        if type == .tiff && hasCompactImage { continue }
+        guard remaining > 0, let data = item.data(forType: type), data.count <= remaining else {
+          continue
+        }
+        if copy.setData(data, forType: type) {
+          remaining -= data.count
           copiedAny = true
+          if type == .png { hasCompactImage = true }
         }
       }
       return copiedAny ? copy : nil

@@ -10,6 +10,7 @@ enum Phase: String, CaseIterable {
   case injected = "完成"
   case offline = "离线"
 }
+
 @MainActor @Observable final class Session {
   var prefs: Preferences {
     didSet {
@@ -53,6 +54,7 @@ enum Phase: String, CaseIterable {
   var terms = [Term]()
   var progression = VoiceProgression()
   var latest: Record?
+  var pendingAudioRecords = [Record]()
   var isTrial = false
   var deletingTerm = false
   var learned: Term?
@@ -60,6 +62,7 @@ enum Phase: String, CaseIterable {
   var revision = 0
   var recordVersion = 0
   var repolishing = Set<UUID>()
+  var retranscribing = Set<UUID>()
   var ready = false
   var indexes = [Scope: SceneIndex]()
   var styles = StyleProfile.defaults
@@ -85,12 +88,22 @@ enum Phase: String, CaseIterable {
   let capture = AudioCaptureEngine(), keys = KeychainStore(), monitor = HotkeyMonitor(),
     ducker = SystemAudioDucker()
   var panel: FloatingHUDPanel?
+
+  private var activeSessionToken: UInt64 = 0
+  private var activeVault: StreamingAudioVault?
+  private var activeDraftTracker: LiveDraftTracker?
+  private var activeSpecPolisher: DualSlotSpeculativePolisher?
+  private var activeSpecLaunch: (@Sendable (String) async -> DualSlotSpeculativePolisher.Outcome?)?
   private var start = Date()
   private var captureSeconds: TimeInterval = 0
   private var held = false
   private var busy = false
   private var cutoff: Task<Void, Never>?
+  private var stopGraceTask: Task<Void, Never>?
+  private var keepAliveTask: Task<Void, Never>?
+  private var injectedHideTask: Task<Void, Never>?
   private var dictationTask: Task<Void, Never>?
+
   init() {
     prefs = Preferences()
     if let data = UserDefaults.standard.data(forKey: "preferences") {
@@ -104,12 +117,28 @@ enum Phase: String, CaseIterable {
   var palette: Palette { Palette(prefs) }
   var preview: Bool { demo || phase == nil }
   var idle: Bool { !busy && ready && !deletingTerm }
+
   func stopPermissionWatch() {
     permissionWatch?.cancel()
     wakeWatch?.cancel()
     permissionWatch = nil
     wakeWatch = nil
     monitor.stop()
+  }
+
+  /// Safely seals any active crash-safe audio vault and releases audio hardware on app termination.
+  func shutdownSafely() {
+    activeSessionToken &+= 1
+    cutoff?.cancel()
+    stopGraceTask?.cancel()
+    keepAliveTask?.cancel()
+    injectedHideTask?.cancel()
+    dictationTask?.cancel()
+    capture.stop()
+    _ = activeVault?.finalize(discard: false)
+    activeVault = nil
+    stopPermissionWatch()
+    restorePlayback(wait: true)
   }
 
   func install() {
@@ -149,11 +178,12 @@ enum Phase: String, CaseIterable {
       {
         guard let self, !Task.isCancelled else { return }
         install()
+        VolcSeedASRClient.prewarmStandby()
       }
     }
   }
 
-  private func refused(_ reason: String, reveal: Bool = true) {
+  private func refused(_ reason: String, reveal: Bool = false) {
     log.notice("begin refused ready=\(self.ready) busy=\(self.busy) deleting=\(self.deletingTerm)")
     notice = reason
     if reveal { showConsole() }
@@ -164,15 +194,21 @@ enum Phase: String, CaseIterable {
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  func provider(_ type: SpeechService, words: [String] = []) throws -> any ASRProvider {
+  func provider(
+    _ type: SpeechService, words: [String] = [], dialogContext: [String] = [],
+    onPartial: (@Sendable (String, Bool) -> Void)? = nil
+  ) throws -> any ASRProvider {
     if type == .seed {
-      return try VolcSeedASRClient(read: keys.read, hotwords: words)
+      return try VolcSeedASRClient(
+        read: keys.read, hotwords: words, dialogContext: dialogContext,
+        enableNonstream: true, onPartial: onPartial)
     }
     guard let key = try keys.read("ali") else { throw SpeechError.credentials }
     return AliyunFunASRClient(
       key: key, workspace: prefs.workspace, vocabulary: prefs.vocabulary,
-      hotwords: words, qwen: type == .qwen)
+      hotwords: words, qwen: type == .qwen, onPartial: onPartial)
   }
+
   func probe(_ type: SpeechService) {
     let ticket = asrTickets.begin(type)
     Task {
@@ -189,6 +225,7 @@ enum Phase: String, CaseIterable {
       }
     }
   }
+
   func show(_ next: Phase) {
     if prefs.sounds != false && phase != next {
       switch next {
@@ -203,7 +240,10 @@ enum Phase: String, CaseIterable {
     if panel == nil { panel = FloatingHUDPanel(self) }
     panel?.displayIsland(interactive: learned != nil)
   }
+
   func close() {
+    injectedHideTask?.cancel()
+    injectedHideTask = nil
     panel?.hideIsland()
     phase = nil
     demo = false
@@ -213,64 +253,119 @@ enum Phase: String, CaseIterable {
     localMode = nil
     localMessage = ""
     held = false
+    activeDraftTracker = nil
+    activeSpecPolisher?.cancelAll()
+    activeSpecPolisher = nil
+    activeSpecLaunch = nil
   }
+
   func simulate(offline: Bool = false) {
     guard idle else { return }
     listener?.cancel()
+    injectedHideTask?.cancel()
     learned = nil
     panel?.hideIsland()
+    activeSessionToken &+= 1
+    let token = activeSessionToken
     busy = true
     demo = true
     scope = .CODE
     notice = ""
-    Task {
+    dictationTask = Task {
+      defer {
+        if activeSessionToken == token {
+          dictationTask = nil
+          close()
+        }
+      }
       show(.wake)
       try? await Task.sleep(for: .milliseconds(420))
+      guard !Task.isCancelled else { return }
       if offline { localMessage = "演示 · " + offlineProvider.preferred.rawValue }
       show(offline ? .offline : .listening)
       try? await Task.sleep(for: .milliseconds(1700))
-      if offline {
-        close()
-        return
-      }
+      guard !Task.isCancelled else { return }
+      if offline { return }
       show(.polishing)
       try? await Task.sleep(for: .milliseconds(1100))
+      guard !Task.isCancelled else { return }
       show(.injected)
       try? await Task.sleep(for: .milliseconds(750))
-      close()
     }
   }
+
   func restorePlayback(wait: Bool = false) {
     ducker.restore()
     playback.end(wait: wait)
   }
+
+  /// Adaptive tail-capture grace (0ms after pause, 55ms after brief silence, 110ms mid-syllable)
+  /// paired with `t = 0ms` Non-Destructive Dual-Slot Speculative Polish!
   func stop() {
     held = false
     cutoff?.cancel()
-    if recording {
-      recording = false
-      captureSeconds = max(0, -start.timeIntervalSinceNow)
-      capture.stop()
-      restorePlayback()
-      if localMode == nil { show(.polishing) }
+    keepAliveTask?.cancel()
+    keepAliveTask = nil
+    guard recording else { return }
+    recording = false
+    captureSeconds = max(0, -start.timeIntervalSinceNow)
+
+    // Stage 1 (t = 0ms): Immediately fire Slot 1 speculative polish while ASR drains final packet!
+    if localMode == nil, let polisher = activeSpecPolisher, let launch = activeSpecLaunch,
+      let tracker = activeDraftTracker
+    {
+      let draft = tracker.fullDraft
+      if !draft.isEmpty {
+        polisher.setPrimary(draft: draft, launch: launch)
+        log.info("speculative polish launched at t=0ms chars=\(draft.count)")
+      }
+      tracker.setUpdateObserver { [weak polisher] updated in
+        Task { @MainActor in
+          polisher?.offerIntermediate(draft: updated, launch: launch)
+        }
+      }
     }
+
+    let trailingSilence = capture.trailingSilenceSeconds
+    let graceMs: Int = trailingSilence >= 0.24 ? 0 : (trailingSilence >= 0.13 ? 55 : 110)
+    let token = activeSessionToken
+    if graceMs == 0 {
+      capture.stop()
+    } else {
+      stopGraceTask?.cancel()
+      stopGraceTask = Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(graceMs))
+        guard let self, self.activeSessionToken == token else { return }
+        self.capture.stop()
+      }
+    }
+    restorePlayback()
+    if localMode == nil { show(.polishing) }
   }
+
   func cancelDictation() {
     log.info("cancelled")
+    activeSessionToken &+= 1
     held = false
     recording = false
     cutoff?.cancel()
+    stopGraceTask?.cancel()
+    keepAliveTask?.cancel()
+    keepAliveTask = nil
     dictationTask?.cancel()
     dictationTask = nil
     capture.stop()
+    _ = activeVault?.finalize(discard: true)
+    activeVault = nil
     restorePlayback()
     close()
     notice = "已取消本次听写"
   }
+
   func begin(inject: Bool) {
     log.info("begin inject=\(inject)")
     guard idle else {
-      refused(!ready ? "记忆库未就绪，请检查本机存储后重试" : "正在处理上一项操作，请稍后再试", reveal: !busy)
+      refused(!ready ? "记忆库未就绪，请检查本机存储后重试" : "正在处理上一项操作，请稍后再试", reveal: !ready)
       return
     }
     if inject && HotkeyMonitor.secureInput {
@@ -278,6 +373,8 @@ enum Phase: String, CaseIterable {
       return
     }
     listener?.cancel()
+    injectedHideTask?.cancel()
+    injectedHideTask = nil
     learned = nil
     panel?.hideIsland()
     let app = NSWorkspace.shared.frontmostApplication
@@ -299,7 +396,7 @@ enum Phase: String, CaseIterable {
         return
       }
       guard let target = TextInjector(deny: deny), target.pid == app?.processIdentifier else {
-        refused(privacyNotice, reveal: !inConsole)
+        refused(privacyNotice, reveal: false)
         return
       }
       injector = target
@@ -309,23 +406,35 @@ enum Phase: String, CaseIterable {
     let bundle = injector == nil ? "" : frontID
     scope = injector == nil ? .CODE : ContextHarvester.scope(bundle, app?.localizedName ?? "")
     guard let index = indexes[scope], let database else {
-      refused("记忆库或词库索引未就绪，请稍后重试")
+      refused("记忆库或词库索引未就绪，请稍后重试", reveal: true)
       return
     }
-    let words = index.hot.build(harvester.snapshot(bundle)?.keywords ?? [])
+    let snapshotRef = harvester.snapshot(bundle)
+    let words = index.hot.build(snapshotRef?.keywords ?? [])
+    activeSessionToken &+= 1
+    let token = activeSessionToken
     busy = true
     held = inject
     isTrial = injector == nil
     let appName = isTrial ? "Speakey" : app?.localizedName ?? ""
     let isToggle = prefs.effectiveTriggerMode == .toggle
     notice = ""
+
     dictationTask = Task {
+      var handedOffToBadge = false
       defer {
-        dictationTask = nil
-        capture.stop()
-        restorePlayback()
-        cutoff?.cancel()
-        close()
+        if activeSessionToken == token && !handedOffToBadge {
+          dictationTask = nil
+          stopGraceTask?.cancel()
+          keepAliveTask?.cancel()
+          keepAliveTask = nil
+          capture.stop()
+          _ = activeVault?.finalize(discard: false)
+          activeVault = nil
+          restorePlayback()
+          cutoff?.cancel()
+          close()
+        }
       }
       do {
         let permission = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -334,7 +443,6 @@ enum Phase: String, CaseIterable {
           notice = isToggle ? "首次听写需要麦克风权限，允许后再按一下热键" : "首次听写需要麦克风权限，允许后再按住热键"
           if inject { showConsole() }
           guard await AVCaptureDevice.requestAccess(for: .audio) else { throw SpeechError.denied }
-
         } else if permission != .authorized {
           throw SpeechError.denied
         }
@@ -349,24 +457,105 @@ enum Phase: String, CaseIterable {
           refused("热键已松开，请按住直到出现气泡")
           return
         }
+
         show(.wake)
-        if prefs.polishing, let primary = prefs.models.first(where: { $0.id == prefs.main }) {
-          LLMCorrectionClient(store: keys).prewarm(primary)
+        let recentContext = (try? await database.recentOutputs(bundleID: bundle, maxAgeSeconds: 120, limit: 2)) ?? []
+
+        // Prewarm LLM TLS + DeepSeek/OpenAI KV Prefix Cache & keep HTTP/2 alive every 5.5s during long speeches!
+        let primaryModel = prefs.polishing ? prefs.models.first(where: { $0.id == prefs.main }) : nil
+        let backupModel = prefs.models.first(where: { $0.id == prefs.backup })
+        let customStyle = prefs.customPolishPrompt
+        let threshold = prefs.threshold
+        let styleProfile = styles.first { $0.scope == scope }
+        if let primaryModel {
+          let prewarmPrompt = CorrectionRequest.doubaoSystemPrompt(customStyle, compact: false)
+          LLMCorrectionClient(store: keys).prewarm(primaryModel, systemPrompt: prewarmPrompt)
+          keepAliveTask = Task { [keys] in
+            while !Task.isCancelled {
+              do { try await Task.sleep(for: .milliseconds(5500)) } catch { return }
+              LLMCorrectionClient(store: keys).prewarm(primaryModel)
+            }
+          }
         }
+
+        // Open crash-safe streaming audio vault BEFORE starting microphone so audio writes to disk from frame #1.
+        let sessionRecordID = UUID()
+        let vault = try? await archive.createVault(id: sessionRecordID)
+        activeVault = vault
+
+        let draftTracker = LiveDraftTracker()
+        let specPolisher = DualSlotSpeculativePolisher()
+        activeDraftTracker = draftTracker
+        activeSpecPolisher = specPolisher
+
+        // Prepare pure Sendable speculative polish closure for `t = 0ms` launch on stop().
+        if let primaryModel {
+          let keysCopy = keys
+          let indexPass = index.pass
+          let wordsCopy = words
+          let recentCopy = recentContext
+          let hasCustomStyle =
+            !(customStyle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+          activeSpecLaunch = { draft in
+            let pass = indexPass.apply(draft)
+            if !hasCustomStyle && pass.bypass(threshold) { return nil }
+            let started = Date()
+            let req = CorrectionRequest(
+              pass: pass, snapshot: snapshotRef, style: styleProfile,
+              words: wordsCopy, recentContext: recentCopy)
+            let compact = CorrectionRequest.isCompactSingleClause(pass.text)
+            let sysPrompt = CorrectionRequest.doubaoSystemPrompt(customStyle, compact: compact)
+            do {
+              var out = try await LLMCorrectionClient(store: keysCopy).correct(
+                req.xmlUserContent(), primary: primaryModel, fallback: backupModel,
+                style: sysPrompt, threshold: 0)
+              if styleProfile?.omitTrailingPeriod == true && out.last == "。" { out.removeLast() }
+              out = FaithfulnessGuard.checked(
+                out, against: pass.text,
+                preserveCode: styleProfile?.preserveCodeTokens ?? false,
+                allowedIdentifiers: req.allowedIdentifiers)
+              let ms = Int(-started.timeIntervalSinceNow * 1000)
+              return DualSlotSpeculativePolisher.Outcome(text: out, elapsedMs: ms)
+            } catch {
+              return nil
+            }
+          }
+        }
+
+        let selectedService = prefs.service
+        let workspaceCopy = prefs.workspace
+        let vocabCopy = prefs.vocabulary
+        let keysCopy = keys
         let automatic = prefs.automatic
         let local = offlineProvider
-        let engine: ASRRouter
-        do {
-          let primary = try provider(prefs.service, words: words)
-          engine = ASRRouter(primary, automatic: automatic, local: local) {
-            await self.setLocal(local.preferred)
+        let resilient = ResilientASRSession(
+          makeCloudProvider: { onPartial in
+            if selectedService == .seed {
+              return try VolcSeedASRClient(
+                read: keysCopy.read, hotwords: words, dialogContext: recentContext,
+                enableNonstream: true, onPartial: onPartial)
+            }
+            guard let key = try keysCopy.read("ali") else { throw SpeechError.credentials }
+            return AliyunFunASRClient(
+              key: key, workspace: workspaceCopy, vocabulary: vocabCopy,
+              hotwords: words, qwen: selectedService == .qwen, onPartial: onPartial)
+          },
+          automaticOffline: automatic,
+          localProvider: local,
+          draftTracker: draftTracker,
+          onOfflineTakeover: { [weak session = self] in
+            await session?.setLocal(local.preferred)
+          },
+          onNetworkDegraded: { [weak session = self] msg in
+            await MainActor.run {
+              session?.notice = msg
+            }
           }
-        } catch SpeechError.credentials where automatic {
-          engine = ASRRouter(local, automatic: false)
-        }
+        )
+
         start = Date()
-        let stream = try capture.start()
-        log.info("capture started")
+        let stream = try capture.start(vault: vault)
+        log.info("capture started vault=\(vault != nil)")
         recording = true
         let retain = prefs.keepRecordings != false
         if prefs.pauseMusic != false {
@@ -375,89 +564,177 @@ enum Phase: String, CaseIterable {
         } else if prefs.duck {
           ducker.lower()
         }
+
+        // Supports continuous long-form dictation up to 10 minutes (600s)!
         cutoff = Task {
           try? await Task.sleep(for: .milliseconds(320))
           if !Task.isCancelled && phase == .wake { show(.listening) }
-          try? await Task.sleep(for: .milliseconds(89680))
+          try? await Task.sleep(for: .milliseconds(599_680))
           if !Task.isCancelled { stop() }
         }
-        let (raw, pcm) = try await engine.recognize(stream, retainPCM: retain)
-        stop()
-        let seconds = captureSeconds
-        let pass = index.pass.apply(raw)
-        var result = pass.text
-        do {
-          if localMode == nil {
-            result = try await polish(
-              pass, scope, reference: harvester.snapshot(bundle), words: words)
-          }
-        } catch { notice = "润色失败，已保留本机纠偏结果" }
-        var record = Record(raw, result, scope, seconds: seconds)
-        record.pass1 = pass.text
-        record.bundleID = bundle
-        record.appName = appName
-        record.fixes = pass.fixes
-        record.latencyMS = Int(-start.timeIntervalSinceNow * 1000)
-        try await database.commitRecord(record, hits: pass.hits)
-        if let pcm, prefs.keepRecordings != false {
-          let recordID = record.id
-          Task {
-            do {
-              try await archive.save(pcm, id: recordID)
-              usage = try await archive.usage()
-            } catch { notice = "文字已保存，录音缓存写入或统计失败" }
-          }
-        }
-        latest = record
-        recordVersion += 1
-        Task { await refreshProgression() }
-        if !pass.hits.isEmpty {
-          Task {
-            do { try await refreshTerms(database) } catch { notice = error.localizedDescription }
-          }
-        }
-        if let injector {
-          guard !Privacy.blocked(bundle, deny: deny) else { throw CocoaError(.userCancelled) }
-          let outcome = try await injector.insert(result)
-          if outcome == .copiedFallback {
-            notice = "已切离原输入框，内容已存入剪贴板（⌘V 粘贴）"
-          } else {
-            listen(injector, result, scene: scope)
-          }
-        } else if copyTrial {
-          let board = NSPasteboard.general
-          board.clearContents()
-          let hint = isToggle ? "按一下热键开始，再按一下即可直接上屏" : "按住热键即可直接上屏"
-          notice =
-            board.setString(result, forType: .string)
-            ? "试说结果已复制，切到任意输入框" + hint
-            : "复制失败，试说结果已保存在语音记录"
-        }
-        show(.injected)
-        try? await Task.sleep(for: .milliseconds(750))
-      } catch is CancellationError {
-        capture.stop()
-        restorePlayback()
-        cutoff?.cancel()
-      } catch {
-        capture.stop()
-        restorePlayback()
-        cutoff?.cancel()
-        log.error(
-          "failed type=\(String(describing: type(of: error)), privacy: .public) code=\((error as NSError).code) msg=\(error.localizedDescription, privacy: .public)"
-        )
-        notice = error.localizedDescription
-        if prefs.sounds != false && phase != .offline && localMode == nil {
-          sound.play(.offlineOrError)
-        }
-        if localMode != nil {
-          localMessage = error.localizedDescription
+
+        let (outcome, artifact) = try await resilient.run(
+          audio: stream, vault: vault, retainOnSuccess: retain)
+        activeVault = nil
+        if recording { stop() }
+        let seconds = max(captureSeconds, artifact?.durationSeconds ?? 0)
+
+        switch outcome {
+        case .preservedAudio(let partialText, let savedArtifact, _):
+          specPolisher.cancelAll()
+          let secLabel = Self.formatDuration(savedArtifact.durationSeconds)
+          let placeholder =
+            partialText.isEmpty
+            ? "【录音已保全 · \(secLabel)】网络异常，联网后点击「重新转写」找回文字"
+            : "\(partialText)\n\n【完整录音已保全 · \(secLabel)，联网后点「重新转写」补全】"
+          var preserved = Record(
+            partialText, placeholder, scope, seconds: savedArtifact.durationSeconds,
+            pendingAudio: true)
+          preserved.id = savedArtifact.id
+          preserved.pass1 = partialText
+          preserved.bundleID = bundle
+          preserved.appName = appName
+          try await database.commitRecord(preserved, hits: [])
+          recordVersion += 1
+          await refreshPendingAudio()
+          if let latestUsage = try? await archive.usage() { usage = latestUsage }
+          notice = "网络异常，完整 \(secLabel) 录音已保全在语音记录，联网后一键「重新转写」即可找回"
+          localMessage = "录音已安全保全"
           show(.offline)
           try? await Task.sleep(for: .seconds(2))
-        } else if inject {
-          showConsole()
+          return
+
+        case .completed(let raw, let usedLocal, let recovered):
+          let pass = index.pass.apply(raw)
+          var result = pass.text
+          if !usedLocal && localMode == nil {
+            let lexiconSet = Set(words)
+            if let hit = await specPolisher.resolve(finalASR: pass.text, lexiconTerms: lexiconSet) {
+              result = hit.text
+              log.info("speculative polish reused kind=\(hit.hitKind, privacy: .public)")
+            } else {
+              do {
+                result = try await polish(
+                  pass, scope, reference: snapshotRef, words: words, recentContext: recentContext)
+              } catch {
+                notice = "润色失败，已保留本机纠偏结果"
+              }
+            }
+          } else {
+            specPolisher.cancelAll()
+          }
+
+          var record = Record(raw, result, scope, seconds: seconds)
+          record.id = artifact?.id ?? sessionRecordID
+          record.pass1 = pass.text
+          record.bundleID = bundle
+          record.appName = appName
+          record.fixes = pass.fixes
+          record.latencyMS = Int(-start.timeIntervalSinceNow * 1000)
+          try await database.commitRecord(record, hits: pass.hits)
+          if artifact != nil, let latestUsage = try? await archive.usage() {
+            usage = latestUsage
+          }
+          latest = record
+          recordVersion += 1
+          Task { await refreshProgression() }
+          if !pass.hits.isEmpty {
+            Task {
+              do { try await refreshTerms(database) } catch { notice = error.localizedDescription }
+            }
+          }
+
+          if let injector {
+            guard !Privacy.blocked(bundle, deny: deny) else { throw CocoaError(.userCancelled) }
+            let outcome = try await injector.insert(result)
+            if outcome == .copiedFallback {
+              notice = "已切离原输入框，内容已存入剪贴板（⌘V 粘贴）"
+            } else {
+              if recovered {
+                notice = usedLocal ? "弱网已由离线模型自动接管上屏" : "网络抖动已自动补全上屏"
+              }
+              listen(injector, result, scene: scope)
+            }
+          } else if copyTrial {
+            let board = NSPasteboard.general
+            board.clearContents()
+            let hint = isToggle ? "按一下热键开始，再按一下即可直接上屏" : "按住热键即可直接上屏"
+            notice =
+              board.setString(result, forType: .string)
+              ? "试说结果已复制，切到任意输入框" + hint
+              : "复制失败，试说结果已保存在语音记录"
+          }
+
+          // Hand off to non-blocking `.injected` badge so user can start the next sentence immediately!
+          handedOffToBadge = true
+          dictationTask = nil
+          stopGraceTask?.cancel()
+          keepAliveTask?.cancel()
+          keepAliveTask = nil
+          cutoff?.cancel()
+          capture.stop()
+          restorePlayback()
+          busy = false
+          isTrial = false
+          recording = false
+          held = false
+          localMode = nil
+          localMessage = ""
+          activeDraftTracker = nil
+          activeSpecPolisher = nil
+          activeSpecLaunch = nil
+          show(.injected)
+          VolcSeedASRClient.prewarmStandby()
+          injectedHideTask = Task { [weak session = self] in
+            try? await Task.sleep(for: .milliseconds(650))
+            guard let session, !Task.isCancelled, session.activeSessionToken == token,
+              !session.busy
+            else {
+              return
+            }
+            session.panel?.hideIsland()
+            session.phase = nil
+          }
+        }
+      } catch is CancellationError {
+        if activeSessionToken == token {
+          capture.stop()
+          _ = activeVault?.finalize(discard: true)
+          activeVault = nil
+          restorePlayback()
+          cutoff?.cancel()
+        }
+      } catch {
+        if activeSessionToken == token {
+          capture.stop()
+          _ = activeVault?.finalize(discard: false)
+          activeVault = nil
+          restorePlayback()
+          cutoff?.cancel()
+          log.error(
+            "failed type=\(String(describing: type(of: error)), privacy: .public) code=\((error as NSError).code) msg=\(error.localizedDescription, privacy: .public)"
+          )
+          notice = error.localizedDescription
+          if prefs.sounds != false && phase != .offline && localMode == nil {
+            sound.play(.offlineOrError)
+          }
+          if localMode != nil {
+            localMessage = error.localizedDescription
+            show(.offline)
+            try? await Task.sleep(for: .seconds(2))
+          } else if (error as? SpeechError) == .credentials || (error as? SpeechError) == .denied {
+            if inject { showConsole() }
+          }
         }
       }
     }
+  }
+
+  static func formatDuration(_ seconds: Double) -> String {
+    let total = max(1, Int(seconds.rounded()))
+    if total < 60 { return "\(total) 秒" }
+    let m = total / 60
+    let s = total % 60
+    return s == 0 ? "\(m) 分钟" : "\(m) 分 \(s) 秒"
   }
 }

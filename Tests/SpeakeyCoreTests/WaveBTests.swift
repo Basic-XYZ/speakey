@@ -68,7 +68,7 @@ import Testing
   sqlite3_close(sql)
   try #require(result == SQLITE_OK)
   let db = try MemoryStore(path: path)
-  #expect(try await db.pragma().first == "2")
+  #expect(try await db.pragma().first == "3")
   let r = try #require(try await db.history(appName: "Cursor").first)
   #expect(r.id == id && r.raw == "原话" && r.pass1 == "初稿" && r.result == "结果")
   #expect(r.bundleID == "com.example.Cursor" && r.appName == "Cursor")

@@ -261,19 +261,34 @@ struct HistoryRow: View {
   let s: Session, item: Record
   @State var hover = false
   @State var diff = false
+  @State var hasAudio = false
   var body: some View {
+    let busyRetry = s.retranscribing.contains(item.id)
     VStack(alignment: .leading, spacing: 10) {
       HStack {
         Text(item.appName + "  ·  " + item.date.formatted(date: .omitted, time: .shortened))
           .font(.caption.monospaced()).foregroundStyle(s.palette.sub)
+        if item.pendingAudio {
+          Text("已保全录音").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+            .background(s.palette.highlight.opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
+        }
         Spacer()
-        if hover {
+        if item.pendingAudio {
+          Button(busyRetry ? "转写中…" : "重新转写") {
+            s.retryTranscribe(item)
+          }.chip(s.palette, true).disabled(busyRetry)
+        } else if hover {
           Button("复制") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(item.result, forType: .string)
             s.notice = "已复制"
           }
           Button("对比") { diff.toggle() }
+          if hasAudio {
+            Button(busyRetry ? "转写中…" : "重转音频") {
+              s.retryTranscribe(item)
+            }.disabled(busyRetry)
+          }
           Button("重润色") { s.repolish(item) }.disabled(s.repolishing.contains(item.id))
           Button("错词入库") {
             let pair = item.fixes.first(where: { fix in
@@ -293,7 +308,7 @@ struct HistoryRow: View {
             s.mutate { try await $0.save(candidate) }
           }
         }
-      }.frame(height: 20)
+      }.frame(height: 24)
       if !item.fixes.isEmpty {
         Text(item.fixes.map { $0.source + " → " + $0.word }.joined(separator: " · ")).font(.caption)
           .foregroundStyle(s.palette.ink)
@@ -301,5 +316,8 @@ struct HistoryRow: View {
       if diff { Text(item.raw).strikethrough().foregroundStyle(s.palette.sub) }
       Text(item.result).textSelection(.enabled)
     }.card(s.palette).onHover { hover = $0 }
+      .task(id: item.id) {
+        hasAudio = await s.archive.exists(id: item.id)
+      }
   }
 }
