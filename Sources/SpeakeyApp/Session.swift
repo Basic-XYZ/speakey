@@ -81,6 +81,10 @@ enum Phase: String, CaseIterable {
   var managing = Set<OfflineModelID>()
   var localMode: LocalMode?
   var localMessage = ""
+  /// Live streaming caption displayed inside the floating capsule (never injected directly into target input while speaking).
+  var liveCaption = ""
+  @ObservationIgnored private var liveCaptionTarget = ""
+  @ObservationIgnored private var captionPacerTask: Task<Void, Never>?
   var recording = false {
     didSet { monitor.syncRecordingState(recording) }
   }
@@ -244,6 +248,7 @@ enum Phase: String, CaseIterable {
   func close() {
     injectedHideTask?.cancel()
     injectedHideTask = nil
+    resetLiveCaption()
     panel?.hideIsland()
     phase = nil
     demo = false
@@ -259,10 +264,78 @@ enum Phase: String, CaseIterable {
     activeSpecLaunch = nil
   }
 
+  func resetLiveCaption() {
+    captionPacerTask?.cancel()
+    captionPacerTask = nil
+    liveCaptionTarget = ""
+    if !liveCaption.isEmpty { liveCaption = "" }
+  }
+
+  /// Smooth Doubao-style single-line caption pacer: glides out newly recognized characters
+  /// at ~18ms/char (catching up faster on bursts) and snaps near-tail two-pass revisions cleanly.
+  func pushLiveCaption(_ raw: String) {
+    let singleLine = raw
+      .replacingOccurrences(of: "\r\n", with: " ")
+      .replacingOccurrences(of: "\n", with: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !singleLine.isEmpty else { return }
+    liveCaptionTarget = singleLine
+
+    // If two-pass revised earlier characters, immediately sync up to common prefix + 1 char.
+    if !singleLine.hasPrefix(liveCaption) {
+      let cur = Array(liveCaption)
+      let tgt = Array(singleLine)
+      var common = 0
+      let lim = min(cur.count, tgt.count)
+      while common < lim && cur[common] == tgt[common] { common += 1 }
+      let snapLen = min(tgt.count, max(common + 1, cur.count))
+      liveCaption = String(tgt.prefix(snapLen))
+    } else if liveCaption.isEmpty {
+      liveCaption = String(singleLine.prefix(1))
+    }
+
+    guard captionPacerTask == nil else { return }
+    captionPacerTask = Task { [weak self] in
+      while !Task.isCancelled {
+        guard let self else { return }
+        let curCount = self.liveCaption.count
+        let tgt = self.liveCaptionTarget
+        let tgtCount = tgt.count
+        guard tgtCount > curCount, tgt.hasPrefix(self.liveCaption) else {
+          if tgt != self.liveCaption && !tgt.isEmpty {
+            self.liveCaption = tgt
+          }
+          self.captionPacerTask = nil
+          return
+        }
+        let backlog = tgtCount - curCount
+        let delayMs = backlog >= 8 ? 10 : (backlog >= 4 ? 14 : 20)
+        do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
+        guard !Task.isCancelled else { return }
+        let latestTarget = self.liveCaptionTarget
+        if !latestTarget.hasPrefix(self.liveCaption) {
+          self.liveCaption = latestTarget
+          self.captionPacerTask = nil
+          return
+        }
+        let rem = latestTarget.count - self.liveCaption.count
+        guard rem > 0 else {
+          self.captionPacerTask = nil
+          return
+        }
+        let step = rem >= 8 ? 2 : 1
+        let nextEnd = latestTarget.index(
+          latestTarget.startIndex, offsetBy: self.liveCaption.count + min(step, rem))
+        self.liveCaption = String(latestTarget[..<nextEnd])
+      }
+    }
+  }
+
   func simulate(offline: Bool = false) {
     guard idle else { return }
     listener?.cancel()
     injectedHideTask?.cancel()
+    resetLiveCaption()
     learned = nil
     panel?.hideIsland()
     activeSessionToken &+= 1
@@ -279,16 +352,31 @@ enum Phase: String, CaseIterable {
         }
       }
       show(.wake)
-      try? await Task.sleep(for: .milliseconds(420))
+      try? await Task.sleep(for: .milliseconds(360))
       guard !Task.isCancelled else { return }
       if offline { localMessage = "演示 · " + offlineProvider.preferred.rawValue }
       show(offline ? .offline : .listening)
-      try? await Task.sleep(for: .milliseconds(1700))
+      if offline {
+        try? await Task.sleep(for: .milliseconds(1700))
+        return
+      }
+      let demoChunks = [
+        "保留现在的",
+        "保留现在的胶囊，",
+        "保留现在的胶囊，像豆包这样",
+        "保留现在的胶囊，像豆包这样在气泡里实时出字",
+      ]
+      for chunk in demoChunks {
+        try? await Task.sleep(for: .milliseconds(420))
+        guard !Task.isCancelled else { return }
+        pushLiveCaption(chunk)
+      }
+      try? await Task.sleep(for: .milliseconds(360))
       guard !Task.isCancelled else { return }
-      if offline { return }
       show(.polishing)
-      try? await Task.sleep(for: .milliseconds(1100))
+      try? await Task.sleep(for: .milliseconds(900))
       guard !Task.isCancelled else { return }
+      resetLiveCaption()
       show(.injected)
       try? await Task.sleep(for: .milliseconds(750))
     }
@@ -319,8 +407,9 @@ enum Phase: String, CaseIterable {
         polisher.setPrimary(draft: draft, launch: launch)
         log.info("speculative polish launched at t=0ms chars=\(draft.count)")
       }
-      tracker.setUpdateObserver { [weak polisher] updated in
+      tracker.setUpdateObserver { [weak session = self, weak polisher] updated in
         Task { @MainActor in
+          session?.pushLiveCaption(updated)
           polisher?.offerIntermediate(draft: updated, launch: launch)
         }
       }
@@ -375,6 +464,7 @@ enum Phase: String, CaseIterable {
     listener?.cancel()
     injectedHideTask?.cancel()
     injectedHideTask = nil
+    resetLiveCaption()
     learned = nil
     panel?.hideIsland()
     let app = NSWorkspace.shared.frontmostApplication
@@ -487,18 +577,23 @@ enum Phase: String, CaseIterable {
         let specPolisher = DualSlotSpeculativePolisher()
         activeDraftTracker = draftTracker
         activeSpecPolisher = specPolisher
+        draftTracker.setUpdateObserver { [weak session = self] updated in
+          Task { @MainActor in
+            guard let session, session.activeSessionToken == token else { return }
+            session.pushLiveCaption(updated)
+          }
+        }
 
         // Prepare pure Sendable speculative polish closure for `t = 0ms` launch on stop().
+        // Custom polish style affects ONLY polish effect, NEVER bypass/routing strategy.
         if let primaryModel {
           let keysCopy = keys
           let indexPass = index.pass
           let wordsCopy = words
           let recentCopy = recentContext
-          let hasCustomStyle =
-            !(customStyle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
           activeSpecLaunch = { draft in
             let pass = indexPass.apply(draft)
-            if !hasCustomStyle && pass.bypass(threshold) { return nil }
+            if pass.bypass(threshold) { return nil }
             let started = Date()
             let req = CorrectionRequest(
               pass: pass, snapshot: snapshotRef, style: styleProfile,
@@ -547,7 +642,7 @@ enum Phase: String, CaseIterable {
             await session?.setLocal(local.preferred)
           },
           onNetworkDegraded: { [weak session = self] msg in
-            await MainActor.run {
+            await MainActor.run { [weak session] in
               session?.notice = msg
             }
           }
@@ -683,6 +778,7 @@ enum Phase: String, CaseIterable {
           activeDraftTracker = nil
           activeSpecPolisher = nil
           activeSpecLaunch = nil
+          resetLiveCaption()
           show(.injected)
           VolcSeedASRClient.prewarmStandby()
           injectedHideTask = Task { [weak session = self] in

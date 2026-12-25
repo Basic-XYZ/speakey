@@ -48,7 +48,7 @@ MemoryStore 是 SQLite3 单写 actor，默认应用调用 open() 使用 ~/Librar
 
 - **硬件采集与防弹录音保险箱 (`AudioCaptureEngine` + `StreamingAudioVault`)**：采用输入独占 CoreAudio AUHAL 512 帧切片（~10.6ms），前置 160ms `-90dBFS` 冷启动热底噪防吞首字、过滤苹果芯片冷启 DC 瞬态并实时追踪尾静默；从第 1 帧起在独立串行队列边录边增量落盘 `Recordings/<uuid>.part.wav`（最长支持 600 秒 / 10 分钟），停录原子封口为 `.wav`，启动时自动扫描修复异常退出残留 `.part.wav`。
 - **极速流式 ASR 与断线无缝接力 (`VolcSeedASRClient` + `ResilientASRSession`)**：火山 Seed-ASR 2.0 直连免代理并做 TLS 预热，开启 `enable_nonstream: true` 二遍精修、Gzip 上行压缩、60ms×3 首包快启与同应用 120s `dialog_ctx` 续接，解压改用动态流式分块消除每帧 2MB 内存分配；阿里云同样启用直连 `URLSession`；长口述超过 140 秒自动无缝旋转新连接，中途弱网断连锁定已定稿文本并最多 3 次自动重连，彻底断网则继续无损录盘并在停录后依次执行云端尾段补传 → 45 秒分片本地离线接管 → `pending_audio` 保险箱保全与一键「重新转写」。
-- **非破坏性双槽投机润色与豆包级排版 (`DualSlotSpeculativePolisher` + `LLMCorrectionClient`)**：停录 `t=0ms` 瞬间拿实时流式草稿启动 Slot 1 润色，尾音变化并发开 Slot 2 对冲不杀 Slot 1，配合 4 白名单 0ms 守卫补丁复用；采用 100% 静态 XML System Prompt + 1-turn Few-Shot 防作答锚定命中 KV Prefix Cache，录音期每 5.5 秒保活 HTTP/2，按句长动态路由轻量/格式塔结构化提示词并按原文长度动态放宽长文超时（8–24s）与 `max_tokens`（最高 4096）；`FaithfulnessGuard` 放行中文→阿拉伯数字 ITN 与显式改口折叠，同时守住 URL、版本号、反引号代码、反翻译与无改口数字防篡改底线。
+- **非破坏性双槽投机润色与豆包级排版 (`DualSlotSpeculativePolisher` + `LLMCorrectionClient` + `FloatingHUDPanel`)**：停录 `t=0ms` 瞬间拿实时流式草稿启动 Slot 1 润色，尾音变化并发开 Slot 2 对冲不杀 Slot 1，配合 4 白名单 0ms 守卫补丁复用；流式识别期间文字仅在手绘胶囊内部以单行 ~18ms/字丝滑推进、超宽时紧贴右侧四柱微型声浪并在左侧柔和渐隐（绝不提前污染或误写入外部输入框）；润色严格保持策略与效果正交——自定义润色风格仅替换 `<polish_style>` 文风排版效果层，绝不改变短句直通阈值、单句/多段路由或 `FaithfulnessGuard` 安全忠实度策略。
 
 | 表 | 写入与查询 |
 |---|---|

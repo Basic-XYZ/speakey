@@ -349,6 +349,107 @@ struct AcousticMatrixView: View {
   }
 }
 
+/// Compact 4-bar animated voice indicator shown on the right end of the capsule
+/// once live streaming caption text appears (matching Doubao's sleek `[ 渐隐文字  ||| ]` rhythm).
+private struct MiniVoiceBarsView: View {
+  let bus: AudioLevelBus
+  let phase: Phase
+  let demo: Bool
+  let color: Color
+  let peakColor: Color
+  var animate = true
+  @State private var origin = Date()
+
+  var body: some View {
+    if animate {
+      TimelineView(.animation(minimumInterval: 1 / 60.0)) { clock in
+        drawBars(time: max(0, clock.date.timeIntervalSince(origin)))
+      }.accessibilityHidden(true)
+    } else {
+      drawBars(time: 0.35).accessibilityHidden(true)
+    }
+  }
+
+  private func drawBars(time: TimeInterval) -> some View {
+    let levels = bus.read()
+    let bins = [2, 5, 9, 12]
+    return Canvas { ctx, size in
+      let count = 4
+      let barWidth = max(2.2, size.width * 0.165)
+      let totalBarsWidth = barWidth * CGFloat(count)
+      let gap = max(1.5, (size.width - totalBarsWidth) / CGFloat(count - 1))
+      let midY = size.height / 2
+
+      for idx in 0..<count {
+        let x = CGFloat(idx) * (barWidth + gap)
+        let ratio: Double
+        if phase == .polishing {
+          let wave = 0.5 + 0.5 * sin(time * 9.5 - Double(idx) * 0.95)
+          ratio = 0.28 + 0.62 * wave
+        } else if demo {
+          let wave =
+            0.48 + 0.34 * sin(time * 7.4 + Double(idx) * 1.15)
+            + 0.18 * cos(time * 11.2 - Double(idx) * 0.8)
+          ratio = min(1, max(0.22, wave))
+        } else {
+          let raw = Double(levels[bins[idx]])
+          let centerBoost = (idx == 1 || idx == 2) ? 1.18 : 0.92
+          ratio = min(1, max(0.20, raw * centerBoost))
+        }
+        let h = max(3.6, size.height * (0.24 + 0.76 * ratio))
+        let rect = CGRect(x: x, y: midY - h / 2, width: barWidth, height: h)
+        let barColor = (ratio > 0.68 || (phase == .polishing && idx == 1)) ? peakColor : color
+        ctx.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: .color(barColor))
+      }
+    }
+  }
+}
+
+/// Doubao-style single-line streaming caption view:
+/// - Grows naturally left-to-right while text fits inside `slotWidth` (`C⁰` zero-jump transition).
+/// - Once text exceeds `slotWidth`, pins the newest spoken syllable flush to the trailing edge
+///   (right next to the mini waveform) and dissolves older prefix characters with a smooth left-edge fade mask.
+private struct LiveCaptionMarqueeView: View {
+  let text: String
+  let compact: Bool
+  let slotWidth: CGFloat
+
+  private var fontSize: CGFloat { compact ? 12.2 : 17.0 }
+
+  var body: some View {
+    let tailSlice = text.count > 48 ? String(text.suffix(48)) : text
+    let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+    let measuredWidth = ceil((tailSlice as NSString).size(withAttributes: [.font: font]).width)
+    let overflows = measuredWidth > slotWidth - 2
+
+    Color.clear
+      .frame(width: slotWidth, height: compact ? 20 : 30)
+      .overlay(alignment: overflows ? .trailing : .leading) {
+        Text(tailSlice)
+          .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+      .clipped()
+      .mask {
+        if overflows {
+          LinearGradient(
+            stops: [
+              .init(color: .clear, location: 0.0),
+              .init(color: .black.opacity(0.38), location: 0.13),
+              .init(color: .black, location: 0.30),
+              .init(color: .black, location: 1.0),
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+          )
+        } else {
+          Color.black
+        }
+      }
+  }
+}
+
 struct SpeechBubble: View {
   typealias M = ComicHUDMetrics
   let session: Session
@@ -357,32 +458,59 @@ struct SpeechBubble: View {
     let p = session.palette
     let phase = session.phase ?? .listening
     let shouldAnimate = compact || session.phase != nil || session.demo
-    HStack(spacing: compact ? 9 : 15) {
-      Text(phase == .offline ? "LOCAL" : session.scope.rawValue)
-        .font(.system(size: compact ? 9 : 12, weight: .black, design: .monospaced)).italic()
-        .frame(width: compact ? 36 : 54, height: compact ? 17 : 26)
-        .foregroundStyle(p.id == .warmInk ? p.stampInk : p.accentInk)
-        .inkPanel(
-          p, fill: p.id == .warmInk ? p.stamp : p.accent, radius: compact ? 3 : 4,
-          width: compact ? 1.2 : 1.8,
-          offset: compact ? 1 : 2
-        )
-        .rotationEffect(.degrees(-3))
-      AcousticMatrixView(
-        bus: session.capture.bus, phase: phase, demo: session.preview, color: p.accent,
-        peakColor: p.peak, animate: shouldAnimate
-      )
-      .frame(width: compact ? M.waveWidth : 136, height: compact ? M.waveHeight : 42)
-      Text(session.phase == nil && !compact ? "预览" : phase.lettering)
-        .font(.system(size: compact ? 10 : 15, weight: .black, design: .monospaced)).italic()
-        .lineLimit(1).fixedSize().frame(width: compact ? 30 : 50)
+    let caption = session.liveCaption
+    let showLiveCaption =
+      !caption.isEmpty && (phase == .listening || phase == .polishing)
+    let bubbleWidth: CGFloat =
+      compact ? (showLiveCaption ? M.liveBodyWidth : M.bodyWidth) : 304
+    let bubbleHeight: CGFloat = compact ? M.bodyHeight : 62
+
+    Group {
+      if showLiveCaption {
+        let hPad: CGFloat = compact ? 11 : 18
+        let gap: CGFloat = compact ? 8 : 12
+        let barsW: CGFloat = compact ? M.liveWaveWidth : 34
+        let barsH: CGFloat = compact ? M.liveWaveHeight : 24
+        let slotWidth = max(40, bubbleWidth - hPad * 2 - gap - barsW)
+        HStack(spacing: gap) {
+          LiveCaptionMarqueeView(text: caption, compact: compact, slotWidth: slotWidth)
+          MiniVoiceBarsView(
+            bus: session.capture.bus, phase: phase, demo: session.preview,
+            color: p.accent, peakColor: p.peak, animate: shouldAnimate
+          )
+          .frame(width: barsW, height: barsH)
+        }
+        .padding(.horizontal, hPad)
+      } else {
+        HStack(spacing: compact ? 9 : 15) {
+          Text(phase == .offline ? "LOCAL" : session.scope.rawValue)
+            .font(.system(size: compact ? 9 : 12, weight: .black, design: .monospaced)).italic()
+            .frame(width: compact ? 36 : 54, height: compact ? 17 : 26)
+            .foregroundStyle(p.id == .warmInk ? p.stampInk : p.accentInk)
+            .inkPanel(
+              p, fill: p.id == .warmInk ? p.stamp : p.accent, radius: compact ? 3 : 4,
+              width: compact ? 1.2 : 1.8,
+              offset: compact ? 1 : 2
+            )
+            .rotationEffect(.degrees(-3))
+          AcousticMatrixView(
+            bus: session.capture.bus, phase: phase, demo: session.preview, color: p.accent,
+            peakColor: p.peak, animate: shouldAnimate
+          )
+          .frame(width: compact ? M.waveWidth : 136, height: compact ? M.waveHeight : 42)
+          Text(session.phase == nil && !compact ? "预览" : phase.lettering)
+            .font(.system(size: compact ? 10 : 15, weight: .black, design: .monospaced)).italic()
+            .lineLimit(1).fixedSize().frame(width: compact ? 30 : 50)
+        }
+      }
     }
-    .frame(width: compact ? M.bodyWidth : 304, height: compact ? M.bodyHeight : 62)
+    .frame(width: bubbleWidth, height: bubbleHeight)
     .padding(.bottom, compact ? M.tail : 13)
     .comicBubble(
       p, fill: p.card, tail: compact ? M.tail : 13, width: compact ? M.outline : 2.5,
       offset: compact ? M.offset : 4
     )
+    .animation(.spring(duration: 0.24, bounce: 0.16), value: showLiveCaption)
     .foregroundStyle(p.ink).accessibilityElement(children: .combine)
   }
 }
@@ -410,12 +538,13 @@ struct Island: View {
   var body: some View {
     let p = session.palette
     let mode = session.phase
+    let hasCaption = !session.liveCaption.isEmpty
     VStack(spacing: 3) {
       if let term = session.learned {
         AutoLearnToastView(session: session, term: term)
       } else {
         SpeechBubble(session: session, compact: true)
-        if mode == .polishing || mode == .offline {
+        if mode == .offline || (mode == .polishing && !hasCaption) {
           Text(mode == .offline ? session.localMessage : "正在整理表达…")
             .font(.system(size: 10, weight: .bold)).lineLimit(1).truncationMode(.tail)
             .padding(.horizontal, 9).frame(height: 21).padding(.bottom, 5)

@@ -67,8 +67,9 @@ public struct SpeakeyTheme: Sendable {
 
 /// Point sizes, independent of the backing screen scale.
 public enum ComicHUDMetrics {
-  public static let bodyWidth = 168.0, bodyHeight = 30.0, tail = 6.0
+  public static let bodyWidth = 168.0, liveBodyWidth = 204.0, bodyHeight = 30.0, tail = 6.0
   public static let waveWidth = 64.0, waveHeight = 16.0
+  public static let liveWaveWidth = 20.0, liveWaveHeight = 14.0
   public static let panelWidth = 220.0, panelHeight = 80.0
   public static let outline = 1.9, offset = 2.75
 }

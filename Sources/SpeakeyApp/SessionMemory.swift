@@ -176,9 +176,8 @@ extension Session {
       if force { throw SpeechError.credentials }
       return pass.text
     }
-    let hasCustomStyle =
-      !(prefs.customPolishPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-    if !force && !hasCustomStyle && pass.bypass(prefs.threshold) { return pass.text }
+    // Custom polish style affects ONLY polish effect, NEVER bypass/routing strategy.
+    if !force && pass.bypass(prefs.threshold) { return pass.text }
     let style = styles.first { $0.scope == scene }
     let request = CorrectionRequest(
       pass: pass, snapshot: reference, style: style, words: words, recentContext: recentContext)
