@@ -71,24 +71,25 @@ AppLaunchGuard 在创建 Session 前获取用户级文件锁并核对包标识�
 
 scripts/build-app.sh 组装 arm64 原生应用和三项权限说明，读取 SPEAKEY_SIGN_IDENTITY，未指定时选择首个有效的 Apple Development 或 Developer ID Application 身份，没有匹配证书时才使用临时签名。证书签名失败会终止构建。scripts/package-dmg.sh 构建后暂存应用与 /Applications 链接，使用 hdiutil 制作压缩只读 DMG，验证校验和、挂载签名、架构、链接和二进制一致性，成功卸载后交付镜像。脚本不执行公证。
 
-## 六套手绘主题
+## 七套外观主题（六套手绘 + 原生极简）
 
-Preferences.themeID 是唯一选择状态。ThemeID.palette(light:) 提供同一组背景、文字、反转色、印戳、波峰与进度条令牌。偏好整体编码到 UserDefaults 的 preferences。旧记录缺少主题或主题无效时只回退 inkManga，保留原有语音服务和其他配置。仅黑白漫画使用原 light 值，切到其他主题时按浅色控件渲染，切回时恢复暗墨或白纸。
+Preferences.themeID 是唯一选择状态。ThemeID.palette(light:) 提供同一组背景、文字、反转色、印戳、波峰与进度条令牌。偏好整体编码到 UserDefaults 的 preferences。旧记录缺少主题或主题无效时只回退 inkManga，保留原有语音服务和其他配置。黑白墨水漫画（暗墨/白纸）与原生极简（深色/浅色）支持明暗切换，切到其他五套彩纸主题时按浅色控件渲染，切回时恢复原 light 值。
 
 | ID | 外观 | 绘制方式 |
 |---|---|---|
 | inkManga | 黑白墨水漫画 | 暗墨或白纸、微网点、2 pt 墨框、硬切阴影 |
+| minimal | 原生极简 | 浅色或深色、无纸纹无倾斜、1 pt 极细边、柔和浮影与纯胶囊微岛 |
 | risograph | 现代 Risograph | 象牙纸纤维、普鲁士蓝轮廓、珊瑚红错位套印及波峰 |
 | warmInk | 暖纸墨线 | 暖白纸、黑色斜线影、芥末黄印戳与进度、浅珊瑚峰值 |
 | coloredPencil | 彩铅涂鸦 | 横格、石墨复线、天蓝声浪、珊瑚速度线与薄荷波峰 |
 | gouache | 聚光水粉 | 奶油纸、粉蓝聚光、哑光干刷边缘和暖橙高亮 |
 | softVinyl | 软偶潮玩 | 蜜桃棚拍底、18 pt 卡片圆角、软接触影和短速度线 |
 
-ThemeSwitcher 在左下提供原生 Popover，ThemeGallery 用两列三行展示图标、名称、色点和选中标记。MainConsoleView 首次出现及主题变化时使用 ThemeImages.icon 同步 NSApplication.shared.applicationIconImage，品牌与画廊共用同一份 NSImage 缓存。Finder 静态应用图标与菜单栏模板保持黑白。运行时改变图标不修改应用签名。
+侧栏第 5 页「外观主题」提供独立的 ThemeGalleryPage，上方展示当前主题信息、明暗切换与实时微岛预览，下方分区展示简约风格宽卡与 3 × 2 六套手绘主题网格。MainConsoleView 首次出现及主题变化时使用 ThemeImages.icon 同步 NSApplication.shared.applicationIconImage，品牌与主题页共用同一份 NSImage 缓存。Finder 静态应用图标与菜单栏模板保持黑白。运行时改变图标不修改应用签名。
 
-Ink.swift 和 ThemeMaterials.swift 提供主控台与气泡共用的纸张、描边和阴影，静态肌理不依赖实时音量。SpeechBubble 在首页与微岛复用，桌面主体 168 × 30 pt、尾巴 6 pt、声浪 64 × 16 pt，容器 220 × 80 pt。仅 Canvas 的 TimelineView 读取 AudioLevelBus。输入框用 FocusState，主控台提示保留 2.6 秒 overlay 并禁止系统蓝色焦点光环。
+Ink.swift 和 ThemeMaterials.swift 提供主控台与气泡共用的纸张、描边和阴影，静态肌理不依赖实时音量；原生极简跳过所有纸纹、网点、倾斜印戳、速度线与气泡尖尾。SpeechBubble 在首页、主题页与微岛复用，桌面主体 168 × 30 pt（流式字幕态 204 × 30 pt）、手绘尾巴 6 pt、声浪 64 × 16 pt，容器 220 × 80 pt。仅 Canvas 的 TimelineView 读取 AudioLevelBus。输入框用 FocusState，主控台提示保留 2.6 秒 overlay 并禁止系统蓝色焦点光环。
 
-母版位于 Resources/icon-sk-source.png 和 Resources/themes/。运行 ./scripts/generate-icon.swift 从外缘连通域移除白底并处理轮廓白色混合，保留内部不透明笔画。构建只复制 AppIcon.icns、MenuTemplate.png 与 ThemeIcons 下六张 512 px PNG。DMG 挂载后核验应用二进制及所有图标资源。详见 [THEMES-ACCEPTANCE.md](THEMES-ACCEPTANCE.md)。
+手绘母版位于 Resources/icon-sk-source.png 和 Resources/themes/，原生极简图标由 ./scripts/generate-icon.swift 通过 CoreGraphics / CoreText 矢量生成。脚本对外部手绘稿从外缘连通域移除白底并处理轮廓白色混合，保留内部不透明笔画。构建只复制 AppIcon.icns、MenuTemplate.png 与 ThemeIcons 下七张 512 px PNG。DMG 挂载后核验应用二进制及所有图标资源。详见 [THEMES-ACCEPTANCE.md](THEMES-ACCEPTANCE.md)。
 
 ## Wave A · 引擎、录音与隐私
 

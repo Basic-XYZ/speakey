@@ -10,7 +10,7 @@ mkdir -p "$app/Contents/"{MacOS,Resources}
 install -m644 Resources/AppIcon.icns Resources/MenuTemplate.png "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/ThemeIcons"
 install -m644 Resources/ThemeIcons/*.png "$app/Contents/Resources/ThemeIcons/"
-test "$(find "$app/Contents/Resources/ThemeIcons" -name '*.png' | wc -l)" -eq 6
+test "$(find "$app/Contents/Resources/ThemeIcons" -name '*.png' | wc -l)" -eq 7
 install -m755 "$bin/Speakey" "$app/Contents/MacOS/Speakey"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

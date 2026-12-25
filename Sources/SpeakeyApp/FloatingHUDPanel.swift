@@ -257,12 +257,22 @@ extension Phase {
     case .offline: "离线!"
     }
   }
+  fileprivate var minimalLettering: String {
+    switch self {
+    case .wake: "就绪"
+    case .listening: "聆听"
+    case .polishing: "润色…"
+    case .injected: "已上屏"
+    case .offline: "离线"
+    }
+  }
 }
 
 // Only this canvas polls the non-observable bus. No meter samples enter Session.
 // When idle on the Home preview (`animate == false`), render a crisp static wave so idle CPU stays 0%.
 struct AcousticMatrixView: View {
   let bus: AudioLevelBus, phase: Phase, demo: Bool, color: Color, peakColor: Color
+  var minimal = false
   var animate = true
   @State private var origin = Date()
 
@@ -290,12 +300,15 @@ struct AcousticMatrixView: View {
           let i = Double(index)
           let voice = 0.49 + 0.29 * sin(i * 0.92 + time * 6) + 0.14 * cos(i * 2.37 - time * 9)
           let level = demo ? voice : Double(levels[index])
-          let height = 4 + min(1, level) * (size.height - 14)
+          let height = 4 + min(1, level) * (size.height - (minimal ? 12 : 14))
           let x = (i + 0.5) * pitch
+          let barWidth = minimal ? pitch * 0.46 : pitch * 0.66
           let rect = CGRect(
-            x: x - pitch * 0.33, y: mid.y - height / 2, width: pitch * 0.66, height: height)
-          ctx.fill(Path(roundedRect: rect, cornerRadius: 1.4), with: .color(color))
-          if level > 0.30 {
+            x: x - barWidth / 2, y: mid.y - height / 2, width: barWidth, height: height)
+          ctx.fill(
+            Path(roundedRect: rect, cornerRadius: minimal ? barWidth / 2 : 1.4),
+            with: .color(color.opacity(minimal ? (0.45 + 0.55 * min(1, level)) : 1)))
+          if !minimal && level > 0.30 {
             let peak = CGRect(
               x: rect.minX, y: rect.minY - 4 - 1.5 * abs(sin(time * 11 + i)), width: rect.width,
               height: 2.3)
@@ -303,62 +316,98 @@ struct AcousticMatrixView: View {
           }
         }
       case .polishing:
-        let cursor = (time * 15).truncatingRemainder(dividingBy: 22) - 3
-        for column in 0..<16 {
-          let x = Double(column)
-          let power = exp(-pow(x - cursor, 2) / 7)
-          for row in -2...2 {
-            let d = Double(abs(row))
-            let radius = 0.85 + (row == 0 ? 0.6 : 0) + power * (2.3 - 0.46 * d)
-            let dot = CGRect(
-              x: (x + 0.5) * pitch - radius, y: mid.y + Double(row) * 7 - radius,
-              width: 2 * radius, height: 2 * radius)
+        if minimal {
+          let cursor = (time * 12).truncatingRemainder(dividingBy: 16)
+          for column in 0..<16 {
+            let x = Double(column)
+            let power = exp(-pow(x - cursor, 2) / 6)
+            let h = 4.5 + power * 13
+            let barW = pitch * 0.42
+            let rect = CGRect(x: (x + 0.5) * pitch - barW / 2, y: mid.y - h / 2, width: barW, height: h)
             ctx.fill(
-              Path(ellipseIn: dot),
-              with: .color(
-                (power > 0.65 ? peakColor : color).opacity(
-                  min(1, 0.26 + power + (row == 0 ? 0.38 : 0)))))
+              Path(roundedRect: rect, cornerRadius: barW / 2),
+              with: .color(color.opacity(0.24 + 0.76 * power)))
+          }
+        } else {
+          let cursor = (time * 15).truncatingRemainder(dividingBy: 22) - 3
+          for column in 0..<16 {
+            let x = Double(column)
+            let power = exp(-pow(x - cursor, 2) / 7)
+            for row in -2...2 {
+              let d = Double(abs(row))
+              let radius = 0.85 + (row == 0 ? 0.6 : 0) + power * (2.3 - 0.46 * d)
+              let dot = CGRect(
+                x: (x + 0.5) * pitch - radius, y: mid.y + Double(row) * 7 - radius,
+                width: 2 * radius, height: 2 * radius)
+              ctx.fill(
+                Path(ellipseIn: dot),
+                with: .color(
+                  (power > 0.65 ? peakColor : color).opacity(
+                    min(1, 0.26 + power + (row == 0 ? 0.38 : 0)))))
+            }
           }
         }
       case .wake, .injected, .offline:
-        let wake = phase == .wake
-        let finish = phase == .injected
-        let pulse = wake ? 1 + 0.18 * sin(time * 20) : 1
-        for dir: CGFloat in [-1, 1] {
-          for j in -1...1 {
-            let y = CGFloat(j)
-            let start = mid.x + dir * (finish ? 30 : 17) * pulse
-            let end = mid.x + dir * (mid.x - abs(y) * 10 - 2)
-            var ray = Path()
-            ray.move(to: .init(x: start, y: mid.y + y * 6 - 1.6))
-            ray.addLine(to: .init(x: end, y: mid.y + y * 14))
-            ray.addLine(to: .init(x: start, y: mid.y + y * 6 + 1.6))
-            ray.closeSubpath()
-            ctx.fill(ray, with: .color(color.opacity(phase == .offline ? 0.5 : 1)))
+        if minimal {
+          if phase == .injected {
+            var check = Path()
+            check.move(to: CGPoint(x: mid.x - 13, y: mid.y + 1))
+            check.addLine(to: CGPoint(x: mid.x - 3, y: mid.y + 10))
+            check.addLine(to: CGPoint(x: mid.x + 15, y: mid.y - 10))
+            ctx.stroke(
+              check, with: .color(color),
+              style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+          } else {
+            let pulse = phase == .wake ? 1 + 0.16 * sin(time * 12) : 1
+            for offset in [-1, 0, 1] {
+              let r: CGFloat = (offset == 0 ? 4.5 : 3.2) * pulse
+              let cx = mid.x + CGFloat(offset) * 16
+              let dot = CGRect(x: cx - r, y: mid.y - r, width: r * 2, height: r * 2)
+              ctx.fill(
+                Path(ellipseIn: dot),
+                with: .color(color.opacity(phase == .offline ? 0.45 : (offset == 0 ? 0.92 : 0.42))))
+            }
           }
-        }
-        var mark = Path()
-        if finish {
-          mark.move(to: .init(x: -22, y: 0))
-          mark.addLine(to: .init(x: -14, y: -4))
-          mark.addLine(to: .init(x: -6, y: 5))
-          mark.addQuadCurve(to: .init(x: 24, y: -19), control: .init(x: 6, y: -10))
-          mark.addQuadCurve(to: .init(x: -6, y: 17), control: .init(x: 3, y: 3))
-          mark.closeSubpath()
         } else {
-          let count = wake ? 16 : 8
-          for i in 0..<count {
-            let angle = 2 * CGFloat.pi * CGFloat(i) / CGFloat(count)
-            let radius: CGFloat = i.isMultiple(of: 2) ? 14 : 6
-            let point = CGPoint(x: radius * cos(angle), y: radius * sin(angle))
-            if i == 0 { mark.move(to: point) } else { mark.addLine(to: point) }
+          let wake = phase == .wake
+          let finish = phase == .injected
+          let pulse = wake ? 1 + 0.18 * sin(time * 20) : 1
+          for dir: CGFloat in [-1, 1] {
+            for j in -1...1 {
+              let y = CGFloat(j)
+              let start = mid.x + dir * (finish ? 30 : 17) * pulse
+              let end = mid.x + dir * (mid.x - abs(y) * 10 - 2)
+              var ray = Path()
+              ray.move(to: .init(x: start, y: mid.y + y * 6 - 1.6))
+              ray.addLine(to: .init(x: end, y: mid.y + y * 14))
+              ray.addLine(to: .init(x: start, y: mid.y + y * 6 + 1.6))
+              ray.closeSubpath()
+              ctx.fill(ray, with: .color(color.opacity(phase == .offline ? 0.5 : 1)))
+            }
           }
-          mark.closeSubpath()
+          var mark = Path()
+          if finish {
+            mark.move(to: .init(x: -22, y: 0))
+            mark.addLine(to: .init(x: -14, y: -4))
+            mark.addLine(to: .init(x: -6, y: 5))
+            mark.addQuadCurve(to: .init(x: 24, y: -19), control: .init(x: 6, y: -10))
+            mark.addQuadCurve(to: .init(x: -6, y: 17), control: .init(x: 3, y: 3))
+            mark.closeSubpath()
+          } else {
+            let count = wake ? 16 : 8
+            for i in 0..<count {
+              let angle = 2 * CGFloat.pi * CGFloat(i) / CGFloat(count)
+              let radius: CGFloat = i.isMultiple(of: 2) ? 14 : 6
+              let point = CGPoint(x: radius * cos(angle), y: radius * sin(angle))
+              if i == 0 { mark.move(to: point) } else { mark.addLine(to: point) }
+            }
+            mark.closeSubpath()
+          }
+          ctx.translateBy(x: mid.x, y: mid.y)
+          let scale = finish ? 1 + 0.23 * sin(time * 18) * exp(-time * 7) : pulse
+          ctx.scaleBy(x: scale, y: scale)
+          ctx.fill(mark, with: .color(color))
         }
-        ctx.translateBy(x: mid.x, y: mid.y)
-        let scale = finish ? 1 + 0.23 * sin(time * 18) * exp(-time * 7) : pulse
-        ctx.scaleBy(x: scale, y: scale)
-        ctx.fill(mark, with: .color(color))
       }
     }
   }
@@ -498,29 +547,46 @@ struct SpeechBubble: View {
         .padding(.horizontal, hPad)
       } else {
         HStack(spacing: compact ? 9 : 15) {
-          Text(phase == .offline ? "LOCAL" : session.scope.rawValue)
-            .font(.system(size: compact ? 9 : 12, weight: .black, design: .monospaced)).italic()
-            .frame(width: compact ? 36 : 54, height: compact ? 17 : 26)
-            .foregroundStyle(p.id == .warmInk ? p.stampInk : p.accentInk)
-            .inkPanel(
-              p, fill: p.id == .warmInk ? p.stamp : p.accent, radius: compact ? 3 : 4,
-              width: compact ? 1.2 : 1.8,
-              offset: compact ? 1 : 2
+          if p.isMinimal {
+            Text(phase == .offline ? "LOCAL" : session.scope.rawValue)
+              .font(.system(size: compact ? 9 : 11, weight: .semibold, design: .monospaced))
+              .frame(width: compact ? 36 : 52, height: compact ? 18 : 24)
+              .foregroundStyle(p.stampInk)
+              .background(p.stamp, in: Capsule(style: .continuous))
+            AcousticMatrixView(
+              bus: session.capture.bus, phase: phase, demo: session.preview, color: p.accent,
+              peakColor: p.peak, minimal: true, animate: shouldAnimate
             )
-            .rotationEffect(.degrees(-3))
-          AcousticMatrixView(
-            bus: session.capture.bus, phase: phase, demo: session.preview, color: p.accent,
-            peakColor: p.peak, animate: shouldAnimate
-          )
-          .frame(width: compact ? M.waveWidth : 136, height: compact ? M.waveHeight : 42)
-          Text(session.phase == nil && !compact ? "预览" : phase.lettering)
-            .font(.system(size: compact ? 10 : 15, weight: .black, design: .monospaced)).italic()
-            .lineLimit(1).fixedSize().frame(width: compact ? 30 : 50)
+            .frame(width: compact ? M.waveWidth : 136, height: compact ? M.waveHeight : 42)
+            Text(session.phase == nil && !compact ? "预览" : phase.minimalLettering)
+              .font(.system(size: compact ? 10 : 13, weight: .medium))
+              .foregroundStyle(p.sub)
+              .lineLimit(1).fixedSize().frame(width: compact ? 32 : 48)
+          } else {
+            Text(phase == .offline ? "LOCAL" : session.scope.rawValue)
+              .font(.system(size: compact ? 9 : 12, weight: .black, design: .monospaced)).italic()
+              .frame(width: compact ? 36 : 54, height: compact ? 17 : 26)
+              .foregroundStyle(p.id == .warmInk ? p.stampInk : p.accentInk)
+              .inkPanel(
+                p, fill: p.id == .warmInk ? p.stamp : p.accent, radius: compact ? 3 : 4,
+                width: compact ? 1.2 : 1.8,
+                offset: compact ? 1 : 2
+              )
+              .rotationEffect(.degrees(-3))
+            AcousticMatrixView(
+              bus: session.capture.bus, phase: phase, demo: session.preview, color: p.accent,
+              peakColor: p.peak, animate: shouldAnimate
+            )
+            .frame(width: compact ? M.waveWidth : 136, height: compact ? M.waveHeight : 42)
+            Text(session.phase == nil && !compact ? "预览" : phase.lettering)
+              .font(.system(size: compact ? 10 : 15, weight: .black, design: .monospaced)).italic()
+              .lineLimit(1).fixedSize().frame(width: compact ? 30 : 50)
+          }
         }
       }
     }
     .frame(width: bubbleWidth, height: bubbleHeight)
-    .padding(.bottom, compact ? M.tail : 13)
+    .padding(.bottom, p.isMinimal ? 0 : (compact ? M.tail : 13))
     .comicBubble(
       p, fill: p.card, tail: compact ? M.tail : 13, width: compact ? M.outline : 2.5,
       offset: compact ? M.offset : 4
@@ -534,13 +600,13 @@ struct AutoLearnToastView: View {
   var body: some View {
     let p = session.palette
     HStack(spacing: 6) {
-      Text("✦ 学会啦 · " + term.label).lineLimit(1).truncationMode(.middle)
+      Text((p.isMinimal ? "已记住 · " : "✦ 学会啦 · ") + term.label).lineLimit(1).truncationMode(.middle)
       if term.pending {
         Button {
           session.resolve(term, confirm: true)
         } label: {
           Text("确认").foregroundStyle(p.accentInk).padding(.horizontal, 5).frame(height: 18)
-            .background(p.accent, in: RoundedRectangle(cornerRadius: 3))
+            .background(p.accent, in: RoundedRectangle(cornerRadius: p.isMinimal ? 9 : 3))
         }.fixedSize()
       }
       Button {
@@ -549,11 +615,13 @@ struct AutoLearnToastView: View {
         Text("撤销").foregroundStyle(term.pending ? p.ink : p.accentInk)
           .padding(.horizontal, term.pending ? 0 : 5).frame(height: 18)
           .background(
-            term.pending ? Color.clear : p.accent, in: RoundedRectangle(cornerRadius: 3))
+            term.pending ? Color.clear : p.accent,
+            in: RoundedRectangle(cornerRadius: p.isMinimal ? 9 : 3))
       }.fixedSize()
-    }.font(.system(size: 10, weight: .bold)).padding(.horizontal, 9).frame(height: 30)
-      .padding(.bottom, 6).comicBubble(p, fill: p.card, tail: 6, width: 1.9, offset: 2.75).frame(
-        maxWidth: 204)
+    }.font(.system(size: 10, weight: p.isMinimal ? .semibold : .bold)).padding(.horizontal, 10)
+      .frame(height: 30)
+      .padding(.bottom, p.isMinimal ? 0 : 6).comicBubble(p, fill: p.card, tail: 6, width: 1.9, offset: 2.75)
+      .frame(maxWidth: 204)
   }
 }
 struct Island: View {
@@ -570,10 +638,10 @@ struct Island: View {
         SpeechBubble(session: session, compact: true)
         if mode == .offline || (mode == .polishing && !hasCaption) {
           Text(mode == .offline ? session.localMessage : "正在整理表达…")
-            .font(.system(size: 10, weight: .bold)).lineLimit(1).truncationMode(.tail)
-            .padding(.horizontal, 9).frame(height: 21).padding(.bottom, 5)
+            .font(.system(size: 10, weight: p.isMinimal ? .medium : .bold)).lineLimit(1).truncationMode(.tail)
+            .padding(.horizontal, 9).frame(height: 21).padding(.bottom, p.isMinimal ? 0 : 5)
             .comicBubble(p, fill: p.card, tail: 5, width: 1.8, offset: 2.5).frame(maxWidth: 184)
-            .offset(x: 6)
+            .offset(x: p.isMinimal ? 0 : 6)
         }
       }
     }.foregroundStyle(p.ink).buttonStyle(.plain).focusEffectDisabled().tint(p.accent)

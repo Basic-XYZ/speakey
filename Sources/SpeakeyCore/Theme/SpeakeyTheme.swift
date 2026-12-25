@@ -1,5 +1,5 @@
 public enum ThemeID: String, CaseIterable, Codable, Sendable {
-  case inkManga, risograph, warmInk, coloredPencil, gouache, softVinyl
+  case inkManga, risograph, warmInk, coloredPencil, gouache, softVinyl, minimal
   public var name: String {
     switch self {
     case .inkManga: "黑白墨水漫画"
@@ -8,11 +8,15 @@ public enum ThemeID: String, CaseIterable, Codable, Sendable {
     case .coloredPencil: "彩铅涂鸦"
     case .gouache: "聚光水粉"
     case .softVinyl: "软偶潮玩"
+    case .minimal: "原生极简"
     }
   }
+  public var supportsAppearanceToggle: Bool { self == .inkManga || self == .minimal }
+  public var isMinimal: Bool { self == .minimal }
   public func palette(light: Bool = false) -> SpeakeyTheme {
     switch self {
     case .inkManga: light ? .light : .dark
+    case .minimal: light ? .minimalLight : .minimalDark
     case .risograph:
       .init(
         accent: 0x1E3A8A, stamp: 0xEB5243, stampInk: 0x101322, highlight: 0xEB5243, peak: 0xEB5243,
@@ -63,6 +67,18 @@ public struct SpeakeyTheme: Sendable {
     card: 0xFFFFFF,
     raised: 0xF3F5F9, text: 0x0F172A, secondary: 0x475569, muted: 0x64748B, border: 0x0F172A,
     lineOpacity: 1, dotOpacity: 0.065)
+  public static let minimalLight = Self(
+    accent: 0x1D1D1F, stamp: 0xEAEAEE, stampInk: 0x2C2C30, highlight: 0x1D1D1F, peak: 0x1D1D1F,
+    accentInk: 0xFFFFFF, input: 0xF4F4F6, shadow: 0x000000, base: 0xF5F5F7, side: 0xFBFBFD,
+    card: 0xFFFFFF,
+    raised: 0xEFEFF2, text: 0x1D1D1F, secondary: 0x5E5E63, muted: 0x76767B, border: 0x1D1D1F,
+    lineOpacity: 0.11, dotOpacity: 0)
+  public static let minimalDark = Self(
+    accent: 0xF5F5F7, stamp: 0x2C2C31, stampInk: 0xE5E5EA, highlight: 0xF5F5F7, peak: 0xF5F5F7,
+    accentInk: 0x141416, input: 0x1A1A1E, shadow: 0x000000, base: 0x141416, side: 0x1A1A1D,
+    card: 0x202024,
+    raised: 0x2A2A2F, text: 0xF5F5F7, secondary: 0xA1A1A6, muted: 0x7C7C82, border: 0xFFFFFF,
+    lineOpacity: 0.12, dotOpacity: 0)
 }
 
 /// Point sizes, independent of the backing screen scale.

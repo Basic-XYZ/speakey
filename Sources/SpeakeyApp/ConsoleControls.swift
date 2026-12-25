@@ -25,12 +25,15 @@ private struct Chip: ViewModifier {
   let p: Palette, selected: Bool
   @Environment(\.isEnabled) private var enabled
   func body(content: Content) -> some View {
-    content.focusEffectDisabled().font(.system(size: 12, weight: selected ? .heavy : .semibold))
+    content.focusEffectDisabled().font(
+      .system(size: 12, weight: selected ? (p.isMinimal ? .semibold : .heavy) : .medium))
       .foregroundStyle(selected ? p.accentInk : p.sub)
-      .padding(.horizontal, 13).padding(.vertical, 8)
+      .padding(.horizontal, 13).padding(.vertical, p.isMinimal ? 7 : 8)
       .inkPanel(
-        p, fill: selected ? p.accent : p.raised, radius: 9, width: selected ? 2 : 1.4,
-        offset: selected ? 2.5 : 0
+        p, fill: selected ? p.accent : p.raised,
+        radius: p.isMinimal ? 8 : 9,
+        width: p.isMinimal ? (selected ? 0 : 1) : (selected ? 2 : 1.4),
+        offset: p.isMinimal ? 0 : (selected ? 2.5 : 0)
       )
       .opacity(enabled ? 1 : 0.46).contentShape(Rectangle())
   }
@@ -44,7 +47,9 @@ private struct InputSurface: ViewModifier {
       .font(.system(size: 13)).foregroundStyle(p.ink).tint(p.accent)
       .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 38)
       .inkPanel(
-        p, fill: p.input, radius: 10, width: focused ? 2.4 : 1.8, offset: focused ? 2.5 : 0,
+        p, fill: p.input, radius: p.isMinimal ? 8 : 10,
+        width: p.isMinimal ? (focused ? 1.5 : 1) : (focused ? 2.4 : 1.8),
+        offset: p.isMinimal ? 0 : (focused ? 2.5 : 0),
         stroke: focused ? p.accent : p.line
       )
       .animation(.easeOut(duration: 0.16), value: focused)
@@ -69,7 +74,7 @@ struct SpeakeySwitch: ToggleStyle {
     } label: {
       HStack(spacing: 10) {
         Capsule().fill(configuration.isOn ? p.accent : p.input).overlay(
-          Capsule().strokeBorder(p.line, lineWidth: 1.8)
+          Capsule().strokeBorder(p.line, lineWidth: p.isMinimal ? 1 : 1.8)
         ).frame(
           width: 34, height: 20
         )
@@ -95,8 +100,8 @@ struct FloatingToast: View {
         Text(message).font(.system(size: 13, weight: .semibold)).lineLimit(2)
         Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
       }.padding(.horizontal, 17).padding(.vertical, 11).foregroundStyle(p.accentInk)
-        .padding(.bottom, 8).comicBubble(p, fill: p.accent, tail: 9, width: 2, offset: 3)
-        .contentShape(ComicBubbleShape(tail: 9))
+        .padding(.bottom, p.isMinimal ? 0 : 8).comicBubble(p, fill: p.accent, tail: 9, width: 2, offset: 3)
+        .contentShape(Rectangle())
     }.buttonStyle(.plain).focusEffectDisabled().accessibilityHint("点击关闭")
       .padding(.horizontal, 24).padding(
         .top, 26)

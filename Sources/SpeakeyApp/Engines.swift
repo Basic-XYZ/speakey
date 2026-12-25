@@ -56,16 +56,19 @@ private struct ProviderCard: View {
           Spacer(minLength: 0)
           if editing { Image(systemName: "pencil").font(.caption.bold()) }
         }
-        Text((active ? "★  " : "") + status.rawValue).font(.caption.weight(.medium))
+        Text((active ? (p.isMinimal ? "●  " : "★  ") : "") + status.rawValue).font(.caption.weight(.medium))
       }.padding(.horizontal, 11).padding(.vertical, 8)
         .foregroundStyle(active ? p.accentInk : missing ? p.sub : p.ink)
         .inkPanel(
-          p, fill: active ? p.accent : p.input, radius: 9, width: missing ? 1 : 1.8,
-          offset: active ? 2 : 0, stroke: missing ? p.line.opacity(0.32) : p.line
+          p, fill: active ? p.accent : p.input, radius: p.isMinimal ? 8 : 9,
+          width: p.isMinimal ? (active ? 0 : 1) : (missing ? 1 : 1.8),
+          offset: p.isMinimal ? 0 : (active ? 2 : 0),
+          stroke: missing ? p.line.opacity(p.isMinimal ? 0.65 : 0.32) : p.line
         )
         .overlay {
           if editing {
-            RoundedRectangle(cornerRadius: 12).inset(by: -3).stroke(p.ink, lineWidth: 1.4)
+            RoundedRectangle(cornerRadius: p.isMinimal ? 11 : 12).inset(by: -3).stroke(
+              p.ink.opacity(p.isMinimal ? 0.55 : 1), lineWidth: p.isMinimal ? 1.2 : 1.4)
           }
         }.contentShape(Rectangle())
     }.buttonStyle(.plain).focusEffectDisabled()

@@ -1,5 +1,7 @@
 #!/usr/bin/env swift
+import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -132,11 +134,60 @@ func png(_ image: CGImage, _ url: URL) throws {
   CGImageDestinationAddImage(out, image, nil)
   guard CGImageDestinationFinalize(out) else { throw CocoaError(.fileWriteUnknown) }
 }
+func minimalArtwork() -> CGImage {
+  let side = 1024
+  let c = canvas(side)
+  let rect = CGRect(x: 0, y: 0, width: side, height: side)
+  let radius = CGFloat(side) * 0.224
+  let squircle = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+  c.saveGState()
+  c.addPath(squircle)
+  c.clip()
+  let gradient = CGGradient(
+    colorsSpace: space,
+    colors: [color(0x26262A), color(0x161618)] as CFArray,
+    locations: [0, 1])!
+  c.drawLinearGradient(
+    gradient,
+    start: CGPoint(x: 0, y: CGFloat(side)),
+    end: CGPoint(x: 0, y: 0),
+    options: [])
+  c.restoreGState()
+
+  let inset = rect.insetBy(dx: 3, dy: 3)
+  let inner = CGPath(
+    roundedRect: inset, cornerWidth: radius - 3, cornerHeight: radius - 3, transform: nil)
+  c.addPath(inner)
+  c.setStrokeColor(color(0xFFFFFF, 0.14))
+  c.setLineWidth(6)
+  c.strokePath()
+
+  let baseDesc = NSFont.systemFont(ofSize: 440, weight: .bold).fontDescriptor
+  let font = (NSFont(descriptor: baseDesc, size: 440) ?? NSFont.boldSystemFont(ofSize: 440)) as CTFont
+  let attrs: [CFString: Any] = [
+    kCTFontAttributeName: font,
+    kCTForegroundColorAttributeName: color(0xF5F5F7),
+    kCTKernAttributeName: -20.0,
+  ]
+  let attributed = CFAttributedStringCreate(nil, "SK" as CFString, attrs as CFDictionary)!
+  let line = CTLineCreateWithAttributedString(attributed)
+  let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+  let x = (CGFloat(side) - bounds.width) / 2 - bounds.origin.x
+  let y = (CGFloat(side) - bounds.height) / 2 - bounds.origin.y
+  c.textMatrix = .identity
+  c.textPosition = CGPoint(x: x, y: y)
+  CTLineDraw(line, c)
+
+  return c.makeImage()!
+}
+
 try png(draw(512), icons.appending(path: "inkManga.png"))
 for id in ["risograph", "warmInk", "coloredPencil", "gouache", "softVinyl"] {
   let cropped = try cutout(resources.appending(path: "themes/" + id + ".png"))
   try png(draw(512, cropped), icons.appending(path: id + ".png"))
 }
+try png(draw(512, minimalArtwork()), icons.appending(path: "minimal.png"))
 for pointSize in [16, 32, 128, 256, 512] {
   for factor in [1, 2] {
     let image = draw(pointSize * factor)

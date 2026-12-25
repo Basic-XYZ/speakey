@@ -16,16 +16,25 @@ private func contrast(_ a: Int, _ b: Int) -> Double {
   let y = luminance(b)
   return (max(x, y) + 0.05) / (min(x, y) + 0.05)
 }
-@Test func sixDistinctPapers() {
+@Test func sevenDistinctThemes() {
   let all = ThemeID.allCases
   #expect(
     all.map(\.rawValue) == [
-      "inkManga", "risograph", "warmInk", "coloredPencil", "gouache", "softVinyl",
+      "inkManga", "risograph", "warmInk", "coloredPencil", "gouache", "softVinyl", "minimal",
     ])
   #expect(
-    all.map { $0.palette().base } == [0x0A0C10, 0xF6F1E6, 0xFAF6EE, 0xF9FAF6, 0xF7F3EB, 0xF5DED3])
+    all.map { $0.palette().base } == [
+      0x0A0C10, 0xF6F1E6, 0xFAF6EE, 0xF9FAF6, 0xF7F3EB, 0xF5DED3, 0x141416,
+    ])
   #expect(
-    all.map { $0.palette().accent } == [0xF8FAFC, 0x1E3A8A, 0x1C1A17, 0x4EA8DE, 0x3B749F, 0x2B2422])
+    all.map { $0.palette().accent } == [
+      0xF8FAFC, 0x1E3A8A, 0x1C1A17, 0x4EA8DE, 0x3B749F, 0x2B2422, 0xF5F5F7,
+    ])
+  #expect(ThemeID.minimal.supportsAppearanceToggle && ThemeID.minimal.isMinimal)
+  #expect(ThemeID.inkManga.supportsAppearanceToggle && !ThemeID.inkManga.isMinimal)
+  #expect(ThemeID.minimal.palette(light: true).base == 0xF5F5F7)
+  #expect(ThemeID.minimal.palette(light: true).dotOpacity == 0)
+  #expect(ThemeID.minimal.palette(light: false).dotOpacity == 0)
   for id in all {
     for light in [false, true] {
       let t = id.palette(light: light)
@@ -52,8 +61,15 @@ private func contrast(_ a: Int, _ b: Int) -> Double {
     let restored = try JSONDecoder().decode(
       Preferences.self, from: store.data(forKey: "preferences")!)
     #expect(restored.themeID == id)
-    #expect(restored.lightAppearance == (id != .inkManga))
+    #expect(restored.lightAppearance == !id.supportsAppearanceToggle)
   }
+  prefs.themeID = .minimal
+  prefs.light = true
+  store.set(try JSONEncoder().encode(prefs), forKey: "preferences")
+  let minimalLight = try JSONDecoder().decode(
+    Preferences.self, from: store.data(forKey: "preferences")!)
+  #expect(minimalLight.themeID == .minimal && minimalLight.lightAppearance)
+  prefs.light = false
   var json = try #require(
     try JSONSerialization.jsonObject(with: JSONEncoder().encode(prefs)) as? [String: Any])
   for value: Any? in [nil, "retired", 23, NSNull()] {
@@ -93,5 +109,5 @@ private func contrast(_ a: Int, _ b: Int) -> Double {
     let span = (0..<512).filter { alpha($0, 256) > 127 }
     #expect((415...428).contains(span.count))
   }
-  #expect(images.count == 6)
+  #expect(images.count == ThemeID.allCases.count)
 }

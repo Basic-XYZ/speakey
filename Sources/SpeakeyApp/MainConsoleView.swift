@@ -4,16 +4,16 @@ import SwiftUI
 struct MainConsoleView: View {
   @Bindable var s: Session
   var p: Palette { s.palette }
-  let pages = ["首屏概览", "语音记录", "词库与记忆", "引擎与模型"]
-  let symbols = ["square.grid.2x2", "clock.arrow.circlepath", "books.vertical", "cpu"]
+  let pages = ["首屏概览", "语音记录", "词库与记忆", "引擎与模型", "外观主题"]
+  let symbols = ["square.grid.2x2", "clock.arrow.circlepath", "books.vertical", "cpu", "paintpalette"]
   var body: some View {
     HStack(spacing: 0) {
       sidebar
-      Rectangle().fill(p.line).frame(width: 2).ignoresSafeArea()
+      Rectangle().fill(p.line).frame(width: p.isMinimal ? 1 : 2).ignoresSafeArea()
       VStack(spacing: 16) {
         HStack {
-          Text(pages[s.page]).font(.system(size: 27, weight: .black))
-          InkStamp(title: ["SPEAK!", "LOGS", "LEXICON", "ENGINES"][s.page], p: p).padding(
+          Text(pages[s.page]).font(.system(size: p.isMinimal ? 24 : 27, weight: p.isMinimal ? .bold : .black))
+          InkStamp(title: ["SPEAK!", "LOGS", "LEXICON", "ENGINES", "THEMES"][s.page], p: p).padding(
             .leading, 5)
           Spacer()
         }
@@ -24,7 +24,8 @@ struct MainConsoleView: View {
               case 0: Home(s: s)
               case 1: History(s: s)
               case 2: Lexicon(s: s, wide: geo.size.width >= 560)
-              default: Engines(s: s)
+              case 3: Engines(s: s)
+              default: ThemeGalleryPage(s: s)
               }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 2).padding(
               .horizontal, 2
@@ -60,14 +61,22 @@ struct MainConsoleView: View {
   var sidebar: some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 10) {
-        SpeakeyBrandMark(id: p.id).frame(width: 42, height: 42).inkPanel(
-          p, fill: p.id == .inkManga ? .black : p.card, radius: 11, width: 2, offset: 3
-        ).rotationEffect(.degrees(-3))
-        VStack(alignment: .leading) {
-          Text("Speakey").font(.system(size: 21, weight: .black, design: .rounded)).italic()
+        if p.isMinimal {
+          SpeakeyBrandMark(id: p.id, size: 40)
+        } else {
+          SpeakeyBrandMark(id: p.id).frame(width: 42, height: 42).inkPanel(
+            p, fill: p.id == .inkManga ? .black : p.card, radius: 11, width: 2, offset: 3
+          ).rotationEffect(.degrees(-3))
+        }
+        VStack(alignment: .leading, spacing: 1) {
+          if p.isMinimal {
+            Text("Speakey").font(.system(size: 19, weight: .bold))
+          } else {
+            Text("Speakey").font(.system(size: 21, weight: .black, design: .rounded)).italic()
+          }
           Text("快语").foregroundStyle(p.sub).font(.caption)
         }
-      }.padding(.bottom, 26)
+      }.padding(.bottom, 22)
       ForEach(pages.indices, id: \.self) { i in
         Button {
           s.page = i
@@ -77,41 +86,45 @@ struct MainConsoleView: View {
             Image(systemName: symbols[i]).frame(width: 20)
             Text(pages[i]).lineLimit(1).fixedSize()
             Spacer(minLength: 1)
-            if i == s.page { Text("★").font(.system(size: 14, weight: .heavy)) }
-          }.font(.system(size: 14, weight: i == s.page ? .bold : .medium)).padding(.horizontal, 10)
-            .padding(.vertical, 12)
+            if i == s.page && !p.isMinimal { Text("★").font(.system(size: 14, weight: .heavy)) }
+          }.font(.system(size: 14, weight: i == s.page ? (p.isMinimal ? .semibold : .bold) : .medium))
+            .padding(.horizontal, 10)
+            .padding(.vertical, p.isMinimal ? 10 : 12)
             .foregroundStyle(
               i == s.page ? p.accentInk : p.sub
             ).inkPanel(
-              p, fill: i == s.page ? p.accent : Color.clear, radius: 9, width: i == s.page ? 2 : 0,
-              offset: i == s.page ? 3 : 0
+              p, fill: i == s.page ? p.accent : Color.clear,
+              radius: p.isMinimal ? 8 : 9,
+              width: i == s.page ? (p.isMinimal ? 0 : 2) : 0,
+              offset: i == s.page ? (p.isMinimal ? 0 : 3) : 0
             )
             .contentShape(Rectangle())
         }.focusEffectDisabled().accessibilityAddTraits(i == s.page ? .isSelected : [])
       }
       Spacer()
-      ThemeSwitcher(s: s)
-      if p.id == .inkManga {
+      if p.id.supportsAppearanceToggle {
+        let darkLabel = p.isMinimal ? "深色" : "暗墨"
+        let lightLabel = p.isMinimal ? "浅色" : "白纸"
         HStack(spacing: 4) {
           ForEach([false, true], id: \.self) { light in
             Button {
               s.prefs.light = light
             } label: {
-              Label(light ? "白纸" : "暗墨", systemImage: light ? "sun.max" : "moon").font(
-                .caption.weight(.bold)
+              Label(light ? lightLabel : darkLabel, systemImage: light ? "sun.max" : "moon").font(
+                .caption.weight(p.isMinimal ? .semibold : .bold)
               )
               .foregroundStyle(s.prefs.light == light ? p.accentInk : p.sub).frame(
                 maxWidth: .infinity
               )
               .padding(.vertical, 7).background(
                 s.prefs.light == light ? p.accent : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8)
+                in: RoundedRectangle(cornerRadius: p.isMinimal ? 7 : 8)
               )
               .contentShape(Rectangle())
             }.focusEffectDisabled().accessibilityAddTraits(
               s.prefs.light == light ? .isSelected : [])
           }
-        }.padding(4).inkPanel(p, fill: p.card, radius: 11, width: 1.8, offset: 2)
+        }.padding(4).inkPanel(p, fill: p.card, radius: 10, width: p.isMinimal ? 1 : 1.8, offset: p.isMinimal ? 0 : 2)
       }
       VStack(alignment: .leading, spacing: 10) {
         Label(s.hotkeyStatus.rawValue, systemImage: "keyboard").font(.caption)

@@ -83,11 +83,21 @@ struct Home: View {
   var hero: some View {
     VStack(alignment: .leading, spacing: 13) {
       HStack {
-        Text("LV.\(stats.level)  " + stats.rank.title).font(
-          .system(size: 21, weight: .black, design: .rounded)
-        ).italic()
-          .foregroundStyle(p.stampInk).padding(.horizontal, 12).padding(.vertical, 6)
-          .inkPanel(p, fill: p.stamp, radius: 4, width: 2, offset: 3).rotationEffect(.degrees(-2))
+        if p.isMinimal {
+          HStack(spacing: 8) {
+            Text("LV.\(stats.level)").font(.system(size: 12, weight: .bold).monospacedDigit())
+              .foregroundStyle(p.accentInk)
+              .padding(.horizontal, 8).padding(.vertical, 4)
+              .background(p.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Text(stats.rank.title).font(.system(size: 19, weight: .bold))
+          }
+        } else {
+          Text("LV.\(stats.level)  " + stats.rank.title).font(
+            .system(size: 21, weight: .black, design: .rounded)
+          ).italic()
+            .foregroundStyle(p.stampInk).padding(.horizontal, 12).padding(.vertical, 6)
+            .inkPanel(p, fill: p.stamp, radius: 4, width: 2, offset: 3).rotationEffect(.degrees(-2))
+        }
         Spacer()
         Text(checkIn).chip(p, stats.checkedInToday)
       }.padding(.vertical, 3)
@@ -119,22 +129,30 @@ struct Home: View {
           Text(day.chars.formatted()).font(.caption.bold()).monospacedDigit().foregroundStyle(
             day.checkedIn ? p.ink : p.sub)
           ZStack(alignment: .bottom) {
-            Rectangle().fill(p.line.opacity(0.45)).frame(height: 1)
+            Rectangle().fill(p.line.opacity(p.isMinimal ? 1 : 0.45)).frame(height: 1)
             if day.checkedIn {
-              RoundedRectangle(cornerRadius: 3).fill(today ? p.highlight : p.raised)
-                .overlay { if !today { PrintDots(color: p.line.opacity(0.58), step: 4) } }
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(p.line, lineWidth: 1.8))
-                .frame(width: 33, height: max(5, 44 * Double(day.chars) / Double(peak)))
+              if p.isMinimal {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                  .fill(today ? p.highlight : p.sub.opacity(0.28))
+                  .frame(width: 28, height: max(5, 44 * Double(day.chars) / Double(peak)))
+              } else {
+                RoundedRectangle(cornerRadius: 3).fill(today ? p.highlight : p.raised)
+                  .overlay { if !today { PrintDots(color: p.line.opacity(0.58), step: 4) } }
+                  .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(p.line, lineWidth: 1.8))
+                  .frame(width: 33, height: max(5, 44 * Double(day.chars) / Double(peak)))
+              }
             }
           }.frame(height: 44, alignment: .bottom)
           HStack(spacing: 4) {
             if day.checkedIn {
-              Image(systemName: "checkmark").font(.system(size: 10, weight: .black))
+              Image(systemName: "checkmark").font(.system(size: 10, weight: p.isMinimal ? .bold : .black))
                 .foregroundStyle(p.accentInk).frame(width: 18, height: 18).background(
                   p.accent, in: Circle())
             } else {
-              Circle().strokeBorder(p.line, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2])).frame(
-                width: 18, height: 18)
+              Circle().strokeBorder(
+                p.line,
+                style: p.isMinimal ? StrokeStyle(lineWidth: 1) : StrokeStyle(lineWidth: 1.5, dash: [3, 2])
+              ).frame(width: 18, height: 18)
             }
             Text(
               today
@@ -162,16 +180,21 @@ struct Home: View {
         }.chip(p, true).disabled(!s.idle && !(s.isTrial && s.recording))
       }
       ZStack {
-        ThemePaper(p: p, preview: true).clipShape(RoundedRectangle(cornerRadius: 9))
-        HStack {
-          SpeedMarks(p: p).frame(width: 52, height: 40)
-          Spacer()
-          SpeedMarks(p: p).frame(width: 52, height: 40).scaleEffect(x: -1)
-        }.padding(.horizontal, 14)
+        if p.isMinimal {
+          RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.raised.opacity(0.65))
+        } else {
+          ThemePaper(p: p, preview: true).clipShape(RoundedRectangle(cornerRadius: 9))
+          HStack {
+            SpeedMarks(p: p).frame(width: 52, height: 40)
+            Spacer()
+            SpeedMarks(p: p).frame(width: 52, height: 40).scaleEffect(x: -1)
+          }.padding(.horizontal, 14)
+        }
         SpeechBubble(session: s)
       }.frame(height: 96).overlay(
-        RoundedRectangle(cornerRadius: 9).strokeBorder(
-          p.line.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
+        RoundedRectangle(cornerRadius: p.isMinimal ? 10 : 9).strokeBorder(
+          p.isMinimal ? p.line : p.line.opacity(0.7),
+          style: p.isMinimal ? StrokeStyle(lineWidth: 1) : StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
       if let latest = s.latest {
         Button {
           s.page = 1
@@ -185,7 +208,8 @@ struct Home: View {
   func metric(_ name: String, _ value: String, _ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(name).foregroundStyle(p.sub)
-      Text(value).font(.system(size: 23, weight: .black, design: .rounded))
+      Text(value).font(
+        .system(size: 23, weight: p.isMinimal ? .bold : .black, design: p.isMinimal ? .default : .rounded))
       Text(detail).foregroundStyle(p.sub).font(.caption)
     }.lineLimit(1).minimumScaleFactor(0.68).card(p)
   }
@@ -195,12 +219,21 @@ struct Meter: View {
   let ratio: Double, p: Palette
   var height: CGFloat = 9
   var body: some View {
-    GeometryReader { geo in
-      RoundedRectangle(cornerRadius: 2).fill(p.input).overlay(alignment: .leading) {
-        Rectangle().fill(p.highlight).frame(width: geo.size.width * ratio)
-      }.clipShape(RoundedRectangle(cornerRadius: 2))
-        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(p.line, lineWidth: 1.5))
-    }.frame(height: height)
+    if p.isMinimal {
+      let h = min(height, 7)
+      GeometryReader { geo in
+        Capsule(style: .continuous).fill(p.raised).overlay(alignment: .leading) {
+          Capsule(style: .continuous).fill(p.highlight).frame(width: max(0, geo.size.width * ratio))
+        }
+      }.frame(height: h)
+    } else {
+      GeometryReader { geo in
+        RoundedRectangle(cornerRadius: 2).fill(p.input).overlay(alignment: .leading) {
+          Rectangle().fill(p.highlight).frame(width: geo.size.width * ratio)
+        }.clipShape(RoundedRectangle(cornerRadius: 2))
+          .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(p.line, lineWidth: 1.5))
+      }.frame(height: height)
+    }
   }
 }
 

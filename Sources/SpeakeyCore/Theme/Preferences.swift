@@ -32,7 +32,7 @@ public enum ProviderStatus: String, Sendable {
 public struct Preferences: Codable, Sendable {
   public init() {}
   public var themeID: ThemeID = .inkManga
-  public var lightAppearance: Bool { themeID != .inkManga || light }
+  public var lightAppearance: Bool { !themeID.supportsAppearanceToggle || light }
   public var customPolishPrompt: String?
   public var polishEnabled: Bool?
   public var pauseMusic: Bool?

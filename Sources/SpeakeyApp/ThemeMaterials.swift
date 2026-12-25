@@ -116,6 +116,8 @@ struct ThemePaper: View {
         LinearGradient(
           colors: [p.card.opacity(0.38), .clear, p.shadow.opacity(0.06)], startPoint: .top,
           endPoint: .bottom)
+      case .minimal:
+        EmptyView()
       }
     }.clipped().allowsHitTesting(false).accessibilityHidden(true)
   }
@@ -139,6 +141,10 @@ struct MaterialShadow<S: Shape>: View {
       case .softVinyl:
         shape.fill(p.shadow.opacity(0.24)).blur(radius: offset * 0.75).offset(y: offset * 0.85)
         shape.fill(p.shadow.opacity(0.14)).offset(y: offset * 0.58)
+      case .minimal:
+        shape.fill(p.shadow.opacity(p.light ? 0.045 : 0.22))
+          .blur(radius: max(1.5, offset * 1.15))
+          .offset(y: max(0.8, offset * 0.35))
       }
     }
   }

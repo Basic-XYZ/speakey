@@ -11,10 +11,13 @@ extension Color {
 struct Palette {
   let base, side, card, raised, ink, sub, line, accent, accentInk, input, shadow, dot: Color
   let id: ThemeID
+  let light: Bool
   let stamp, stampInk, highlight, peak: Color
+  var isMinimal: Bool { id.isMinimal }
   init(_ prefs: Preferences) { self.init(prefs.themeID, light: prefs.light) }
   init(_ id: ThemeID, light: Bool = false) {
     self.id = id
+    self.light = !id.supportsAppearanceToggle || light
     let t = id.palette(light: light)
     stamp = Color(rgb: t.stamp)
     stampInk = Color(rgb: t.stampInk)
@@ -43,7 +46,10 @@ extension View {
   ) -> some View {
     let rounding = p.id == .softVinyl ? (radius >= 12 ? 18 : min(11, radius + 3)) : radius
     let outline = RoundedRectangle(cornerRadius: rounding, style: .continuous)
-    let thickness = p.id == .softVinyl && stroke == nil ? min(1.05, width) : width
+    let thickness: CGFloat =
+      p.isMinimal
+      ? (stroke == nil ? min(1, width) : min(1.5, width))
+      : (p.id == .softVinyl && stroke == nil ? min(1.05, width) : width)
     return background {
       ZStack {
         MaterialShadow(p: p, shape: outline, offset: offset)
@@ -59,16 +65,27 @@ extension View {
   func card(_ p: Palette) -> some View {
     padding(17).frame(maxWidth: .infinity, alignment: .leading).inkPanel(p, fill: p.card)
   }
-  func comicBubble(
+  @ViewBuilder func comicBubble(
     _ p: Palette, fill: Color, tail: CGFloat = 13, width: CGFloat = 2.5, offset: CGFloat = 4
   ) -> some View {
-    let bubble = ComicBubbleShape(tail: tail, soft: p.id == .softVinyl)
-    return background {
-      MaterialShadow(p: p, shape: bubble, offset: offset)
-      bubble.fill(fill)
-      bubble.stroke(
-        p.line, style: StrokeStyle(lineWidth: p.id == .softVinyl ? 1.2 : width, lineJoin: .round))
-      Finish(p: p, shape: bubble).allowsHitTesting(false)
+    if p.isMinimal {
+      let pill = Capsule(style: .circular)
+      background {
+        pill.fill(fill)
+          .shadow(
+            color: p.shadow.opacity(p.light ? 0.11 : 0.45),
+            radius: max(5, offset * 2.4), x: 0, y: max(2, offset * 0.85))
+        pill.strokeBorder(p.line, lineWidth: 1)
+      }
+    } else {
+      let bubble = ComicBubbleShape(tail: tail, soft: p.id == .softVinyl)
+      background {
+        MaterialShadow(p: p, shape: bubble, offset: offset)
+        bubble.fill(fill)
+        bubble.stroke(
+          p.line, style: StrokeStyle(lineWidth: p.id == .softVinyl ? 1.2 : width, lineJoin: .round))
+        Finish(p: p, shape: bubble).allowsHitTesting(false)
+      }
     }
   }
 }
@@ -95,10 +112,18 @@ struct PrintDots: View {
 struct InkStamp: View {
   let title: String, p: Palette
   var body: some View {
-    Text(title).font(.system(size: 12, weight: .black, design: .rounded)).italic().tracking(0.7)
-      .foregroundStyle(p.stampInk).padding(.horizontal, 9).padding(.vertical, 5)
-      .inkPanel(p, fill: p.stamp, radius: 3, width: 1.5, offset: 2)
-      .rotationEffect(.degrees(-3)).accessibilityHidden(true)
+    if p.isMinimal {
+      let clean = title.replacingOccurrences(of: "!", with: "")
+      Text(clean).font(.system(size: 10.5, weight: .semibold)).tracking(0.6)
+        .foregroundStyle(p.stampInk).padding(.horizontal, 8).padding(.vertical, 3.5)
+        .background(p.stamp, in: Capsule(style: .continuous))
+        .accessibilityHidden(true)
+    } else {
+      Text(title).font(.system(size: 12, weight: .black, design: .rounded)).italic().tracking(0.7)
+        .foregroundStyle(p.stampInk).padding(.horizontal, 9).padding(.vertical, 5)
+        .inkPanel(p, fill: p.stamp, radius: 3, width: 1.5, offset: 2)
+        .rotationEffect(.degrees(-3)).accessibilityHidden(true)
+    }
   }
 }
 struct ComicBubbleShape: Shape {
