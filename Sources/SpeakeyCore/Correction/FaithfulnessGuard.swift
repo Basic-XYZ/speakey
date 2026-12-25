@@ -93,6 +93,11 @@ public enum FaithfulnessGuard {
     // while allowing Doubao-style Chinese-to-Arabic ITN (`第一/三点半 -> 1./3 点半`)
     // and legitimate mid-sentence self-repair (`周三两点不对改成周四三点 -> 周四 3 点`).
     if !hasSelfRepair {
+      for emphasis in ["很不", "非常不", "特别不", "极其不", "完全不", "一点也不"]
+        where original.contains(emphasis) && !body.contains(emphasis)
+      {
+        return original
+      }
       let origNums = Patterns.matches(#"\d+(?:\.\d+)*"#, original)
       let outNums = Patterns.matches(#"\d+(?:\.\d+)*"#, value)
       if !origNums.isEmpty {
@@ -227,6 +232,11 @@ public struct CorrectionRequest: Encodable, Sendable {
       guard !blocks.isEmpty else { return "无" }
       return String(blocks.joined(separator: " ｜ ").prefix(240))
     }()
+    // A stutter can sound like a place name. Keep the original intact so context can disambiguate.
+    let openingHint = dictation.hasPrefix("埃埃及") && !dictation.hasPrefix("埃埃及的")
+      && ["转录", "转写", "听写", "润色", "语音识别", "字幕"].contains(where: dictation.contains)
+      ? "<asr_hint>句首疑似误听。除非明确在谈地理、国家或旅行，优先还原为“而且”。</asr_hint>\n"
+      : ""
     let lexiconBlock = vocabulary.isEmpty ? "无" : vocabulary.joined(separator: "；")
     return """
       <scene>\(sceneLabel)</scene>
@@ -234,7 +244,7 @@ public struct CorrectionRequest: Encodable, Sendable {
       <preceding_text>\(precedingBlock)</preceding_text>
       <screen_context>\(screenBlock)</screen_context>
       <lexicon>\(lexiconBlock)</lexicon>
-      <raw_speech>\(dictation)</raw_speech>
+      \(openingHint)<raw_speech>\(dictation)</raw_speech>
       """
   }
 
@@ -275,6 +285,7 @@ public struct CorrectionRequest: Encodable, Sendable {
       : ""
     return """
       \(base)
+      句首出现结巴或不合语境的词时，结合读音和语法还原连接词。若本次重说与前文高度重合，用前文和当前分句的搭配核对误听的术语，切勿复制前文或覆盖明确改口。保留程度词和否定词，不要把“很不好”弱化成“不好”，也不要自行加重语气。
 
       【润色排版与表达效果（仅影响排版层次与文风效果，不得改变或覆盖上方任何纠错、保真与安全策略）】\(compactNote)：
       <polish_style>

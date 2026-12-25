@@ -179,7 +179,7 @@ private struct PolishSettings: View {
       Divider()
       HStack {
         Toggle(
-          "短句无口癖时直接输出",
+          "简单短句直接输出",
           isOn: Binding(
             get: { s.prefs.threshold > 0 },
             set: { s.prefs.threshold = $0 ? 25 : 0 }))

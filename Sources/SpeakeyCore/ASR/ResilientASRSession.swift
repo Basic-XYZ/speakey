@@ -80,7 +80,7 @@ public enum ResilientDictationOutcome: Sendable, Equatable {
 /// - Survives mid-speech Wi-Fi drops: locks any already-recognized text, attempts seamless reconnects,
 ///   and NEVER cancels microphone capture (the `StreamingAudioVault` keeps writing 100% of audio to disk).
 /// - On stop, executes a 4-tier recovery chain:
-///   1) Completed streaming transcript (with instant `220ms` definite-utterance or `1050ms` two-pass finish)
+///   1) Completed streaming transcript with a bounded wait for the final response
 ///   2) Post-stop cloud replay of only the untranscribed tail read from disk (for brief transient blips)
 ///   3) Chunked local offline ASR fallback (45s chunks) if `automatic` offline takeover is enabled
 ///   4) Safe `.preservedAudio` fallback keeping the complete WAV + partial draft for one-click retry!
@@ -94,6 +94,7 @@ public struct ResilientASRSession: Sendable {
   public let localProvider: LocalOfflineASRProvider?
   public let onOfflineTakeover: @Sendable () async -> Void
   public let onNetworkDegraded: @Sendable (String) async -> Void
+  private let drainTimeout: Duration
   public let segmentMaxBytes: Int
   public let draftTracker: LiveDraftTracker
 
@@ -103,6 +104,7 @@ public struct ResilientASRSession: Sendable {
     localProvider: LocalOfflineASRProvider? = nil,
     draftTracker: LiveDraftTracker = LiveDraftTracker(),
     segmentMaxBytes: Int = defaultSegmentMaxBytes,
+    drainTimeout: Duration = .seconds(3),
     onOfflineTakeover: @escaping @Sendable () async -> Void = {},
     onNetworkDegraded: @escaping @Sendable (String) async -> Void = { _ in }
   ) {
@@ -110,6 +112,7 @@ public struct ResilientASRSession: Sendable {
     self.automaticOffline = automaticOffline
     self.localProvider = localProvider
     self.draftTracker = draftTracker
+    self.drainTimeout = drainTimeout
     self.segmentMaxBytes = max(32_000, segmentMaxBytes)
     self.onOfflineTakeover = onOfflineTakeover
     self.onNetworkDegraded = onNetworkDegraded
@@ -170,7 +173,7 @@ public struct ResilientASRSession: Sendable {
       guard let task = segmentTask else { return }
       segmentTask = nil
       do {
-        let text = try await task.value
+        let text = try await DictationDeadline.value(of: task, within: drainTimeout)
         _ = draftTracker.commitCurrent(text)
       } catch is CancellationError {
         _ = draftTracker.commitCurrent()
@@ -189,7 +192,7 @@ public struct ResilientASRSession: Sendable {
           untranscribedFromByte = hadPartial ? totalBytesSeen : segmentStartByte
         }
         if !graceful {
-          Self.log.warning("segment error msg=\(error.localizedDescription, privacy: .public)")
+          Self.log.warning("segment error code=\((error as NSError).code, privacy: .public)")
         }
       }
     }
@@ -280,6 +283,7 @@ public struct ResilientASRSession: Sendable {
 
     // Finalize the active cloud segment & seal the disk vault so complete WAV is ready for recovery.
     await finishCurrentSegment(graceful: true)
+    try Task.checkCancellation()
     let committed = draftTracker.fullDraft.trimmingCharacters(in: .whitespacesAndNewlines)
 
     // Tier 1: Streaming finished cleanly with no untranscribed gap!
@@ -296,9 +300,12 @@ public struct ResilientASRSession: Sendable {
     if untranscribedFromByte == nil, committed.isEmpty, lastCloudError == nil {
       if let artifact,
         let rawPCM = try? StreamingAudioVault.readPCM(from: artifact.url, byteOffset: 0),
-        let boostedPCM = WhisperSpeechConditioner.secondPassWhisperBoost(pcm: rawPCM),
-        let rescued = await replayCloudChunked(pcm: boostedPCM)
+        let boostedPCM = WhisperSpeechConditioner.secondPassWhisperBoost(pcm: rawPCM)
       {
+        guard let rescued = await replayCloudChunked(pcm: boostedPCM, minimumSeconds: 3) else {
+          try Task.checkCancellation()
+          return (.preservedAudio(partialText: "", artifact: artifact, reason: "气声复识未完成"), artifact)
+        }
         let cleaned = rescued.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleaned.isEmpty {
           Self.log.info("second-pass whisper rescue succeeded")
@@ -309,18 +316,22 @@ public struct ResilientASRSession: Sendable {
           return (.completed(text: cleaned, usedLocal: false, recoveredFromDrop: false), artifact)
         }
       }
+      try Task.checkCancellation()
       // Healthy connection + zero audible speech: discard empty/silent recording and report silence cleanly.
       if let artifact { try? FileManager.default.removeItem(at: artifact.url) }
       throw SpeechError.silence
     }
 
+    try Task.checkCancellation()
+    // A stalled socket already spent the drain budget. Avoid a second full wait on the same service.
     // Tier 2: Fast post-stop cloud replay of ONLY the untranscribed tail from disk!
     if let artifact, let gapStart = untranscribedFromByte,
       let tailPCM = try? StreamingAudioVault.readPCM(from: artifact.url, byteOffset: gapStart),
       tailPCM.count >= 6400,
+      (lastCloudError as? URLError)?.code != .timedOut,
       lastCloudError.map(Self.isRecoverableNetworkError) ?? true
     {
-      if let recoveredTail = await replayCloudChunked(pcm: tailPCM) {
+      if let recoveredTail = await replayCloudChunked(pcm: tailPCM, minimumSeconds: 3) {
         let merged = (committed + recoveredTail).trimmingCharacters(in: .whitespacesAndNewlines)
         if !merged.isEmpty {
           if !retainOnSuccess {
@@ -332,6 +343,7 @@ public struct ResilientASRSession: Sendable {
       }
     }
 
+    try Task.checkCancellation()
     // Tier 3: Automatic local offline chunked ASR fallback (reads from disk vault, 45s chunks).
     if automaticOffline, let local = localProvider, let artifact {
       let gapStart = untranscribedFromByte ?? 0
@@ -340,7 +352,9 @@ public struct ResilientASRSession: Sendable {
       {
         await onOfflineTakeover()
         do {
-          let offlineText = try await local.transcribePCM(fallbackPCM)
+          let offlineText = try await DictationDeadline.value(
+            of: Task { try await local.transcribePCM(fallbackPCM) },
+            within: .seconds(max(5, fallbackPCM.count / 64_000)))
           let merged = (committed + offlineText).trimmingCharacters(in: .whitespacesAndNewlines)
           if !merged.isEmpty {
             if !retainOnSuccess {
@@ -350,12 +364,13 @@ public struct ResilientASRSession: Sendable {
             return (.completed(text: merged, usedLocal: true, recoveredFromDrop: true), artifact)
           }
         } catch {
-          Self.log.warning("offline fallback failed msg=\(error.localizedDescription, privacy: .public)")
+          Self.log.warning("offline fallback failed code=\((error as NSError).code, privacy: .public)")
           lastCloudError = error
         }
       }
     }
 
+    try Task.checkCancellation()
     // If we at least captured substantial partial text and no disk artifact exists, return what we have.
     if !committed.isEmpty && artifact == nil {
       return (.completed(text: committed, usedLocal: false, recoveredFromDrop: true), nil)
@@ -372,6 +387,10 @@ public struct ResilientASRSession: Sendable {
 
   /// Replays stored PCM through the cloud provider in `segmentMaxBytes` chunks (used for tail recovery & retry).
   public func replayCloudChunked(pcm: Data) async -> String? {
+    await replayCloudChunked(pcm: pcm, minimumSeconds: 12)
+  }
+
+  private func replayCloudChunked(pcm: Data, minimumSeconds: Int) async -> String? {
     guard !pcm.isEmpty else { return nil }
     var pieces: [String] = []
     var offset = 0
@@ -389,7 +408,9 @@ public struct ResilientASRSession: Sendable {
           }
           sink.finish()
         }
-        let text = try await provider.transcribe(stream)
+        let text = try await DictationDeadline.value(
+          of: Task { try await provider.transcribe(stream) },
+          within: .seconds(max(minimumSeconds, chunk.count / 96_000)))
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { pieces.append(trimmed) }
       } catch SpeechError.silence {

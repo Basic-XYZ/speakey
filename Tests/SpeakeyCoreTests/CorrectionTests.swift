@@ -151,3 +151,34 @@ import Testing
         == original)
   }
 }
+
+@Test func suspiciousShortSpeechNeedsContextButCleanAcknowledgmentsStayFast() {
+  let index = Pass1([], scope: .DOCS)
+  for text in ["埃埃及现在的转录很慢。", "而且现在的转动很慢，还有润色的效果也不好。",
+    "请请问接口恢复了吗", "现在下载很慢而且上传也失败了"] {
+    #expect(!index.apply(text).bypass(25))
+  }
+  for text in ["好的，收到", "明天见。", "转动一下旋钮", "看看", "埃及的首都是开罗。"] {
+    #expect(index.apply(text).bypass(25))
+  }
+}
+
+@Test func polishCannotWeakenExplicitNegativeIntensity() {
+  let input = "这个效果很不好"
+  #expect(FaithfulnessGuard.checked("这个效果也不好。", against: input) == input)
+  #expect(FaithfulnessGuard.checked("这个效果很不好。", against: input) == "这个效果很不好。")
+}
+
+@Test func ambiguousOpeningProvidesCandidateWithoutReplacingCountryName() {
+  func request(_ input: String) -> String {
+    CorrectionRequest(pass: Pass1([], scope: .DOCS).apply(input), snapshot: nil, style: nil,
+      words: []).xmlUserContent()
+  }
+  let ambiguous = request("埃埃及刚刚的字幕有误")
+  #expect(ambiguous.contains("<asr_hint>") && ambiguous.contains("而且"))
+  #expect(ambiguous.contains("<raw_speech>埃埃及刚刚的字幕有误</raw_speech>"))
+  #expect(!request("埃埃及的金字塔在哪里").contains("<asr_hint>"))
+  #expect(!request("埃埃及现在的天气如何").contains("<asr_hint>"))
+  #expect(!request("埃及的首都在哪里").contains("<asr_hint>"))
+  #expect(!request("我们去埃及旅行").contains("<asr_hint>"))
+}

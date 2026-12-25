@@ -94,6 +94,14 @@ final class FloatingHUDPanel: NSPanel {
 
   override var canBecomeKey: Bool { false }
 
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .leftMouseDown, let session = boundSession, session.canDismissOfflineBadge {
+      session.dismissBadge()
+      return
+    }
+    super.sendEvent(event)
+  }
+
   func displayIsland(interactive: Bool = false) {
     ignoresMouseEvents = !interactive
     isRequestedVisible = true

@@ -123,7 +123,7 @@ public struct VolcSeedASRClient: StreamingProvider {
       "model_name": "bigmodel",
       "enable_itn": true,
       "enable_punc": true,
-      "enable_ddc": true,
+      "enable_ddc": false,
       "enable_nonstream": enableNonstream,
       "show_utterances": true,
       "result_type": "full",

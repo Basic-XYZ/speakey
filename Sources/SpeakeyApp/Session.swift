@@ -128,7 +128,7 @@ enum Phase: String, CaseIterable {
   private var cutoff: Task<Void, Never>?
   private var stopGraceTask: Task<Void, Never>?
   private var keepAliveTask: Task<Void, Never>?
-  private var injectedHideTask: Task<Void, Never>?
+  private var badgeHideTask: Task<Void, Never>?
   private var dictationTask: Task<Void, Never>?
 
   init() {
@@ -161,7 +161,7 @@ enum Phase: String, CaseIterable {
     cutoff?.cancel()
     stopGraceTask?.cancel()
     keepAliveTask?.cancel()
-    injectedHideTask?.cancel()
+    badgeHideTask?.cancel()
     dictationTask?.cancel()
     capture.stop()
     _ = activeVault?.finalize(discard: false)
@@ -189,7 +189,7 @@ enum Phase: String, CaseIterable {
           begin(inject: true)
         }
       case .cancel:
-        if busy { cancelDictation() }
+        if busy { cancelDictation() } else { dismissBadge() }
       }
     }
     hotkeyStatus = monitor.status
@@ -267,14 +267,33 @@ enum Phase: String, CaseIterable {
     log.info("phase=\(next.rawValue, privacy: .public)")
     phase = next
     if panel == nil { panel = FloatingHUDPanel(self) }
-    panel?.displayIsland(interactive: learned != nil)
+    panel?.displayIsland(interactive: learned != nil || canDismissOfflineBadge)
   }
 
-  func close() {
-    injectedHideTask?.cancel()
-    injectedHideTask = nil
+  var canDismissOfflineBadge: Bool { !busy && phase == .offline && learned == nil }
+
+  func dismissBadge() {
+    guard !busy, learned == nil, phase == .offline || phase == .injected else { return }
+    close()
+  }
+
+  private func finishWithBadge(_ phase: Phase, message: String, token: UInt64) {
+    close(hidePanel: false)
+    localMessage = message
+    show(phase)
+    badgeHideTask = Task { [weak self] in
+      do { try await Task.sleep(for: phase == .offline ? .seconds(2) : .milliseconds(650)) }
+      catch { return }
+      guard let self, !Task.isCancelled, self.activeSessionToken == token else { return }
+      self.dismissBadge()
+    }
+  }
+
+  func close(hidePanel: Bool = true) {
+    badgeHideTask?.cancel()
+    badgeHideTask = nil
     resetLiveCaption()
-    panel?.hideIsland()
+    if hidePanel { panel?.hideIsland() }
     phase = nil
     demo = false
     isTrial = false
@@ -359,7 +378,7 @@ enum Phase: String, CaseIterable {
   func simulate(offline: Bool = false) {
     guard idle else { return }
     listener?.cancel()
-    injectedHideTask?.cancel()
+    badgeHideTask?.cancel()
     resetLiveCaption()
     learned = nil
     panel?.hideIsland()
@@ -379,7 +398,7 @@ enum Phase: String, CaseIterable {
       show(.wake)
       try? await Task.sleep(for: .milliseconds(360))
       guard !Task.isCancelled else { return }
-      if offline { localMessage = "演示 · " + offlineProvider.preferred.rawValue }
+      if offline { localMessage = "演示 · " + offlineProvider().preferred.rawValue }
       show(offline ? .offline : .listening)
       if offline {
         try? await Task.sleep(for: .milliseconds(1700))
@@ -564,7 +583,8 @@ enum Phase: String, CaseIterable {
       }
       tracker.setUpdateObserver { [weak session = self, weak polisher] updated in
         Task { @MainActor in
-          session?.pushLiveCaption(updated)
+          guard let session, session.activeSpecPolisher === polisher, polisher != nil else { return }
+          session.pushLiveCaption(updated)
           polisher?.offerIntermediate(draft: updated, launch: launch)
         }
       }
@@ -621,8 +641,8 @@ enum Phase: String, CaseIterable {
       return
     }
     listener?.cancel()
-    injectedHideTask?.cancel()
-    injectedHideTask = nil
+    badgeHideTask?.cancel()
+    badgeHideTask = nil
     resetLiveCaption()
     learned = nil
     panel?.hideIsland()
@@ -695,9 +715,9 @@ enum Phase: String, CaseIterable {
     }
 
     dictationTask = Task {
-      var handedOffToBadge = false
+      var badge: (Phase, String)?
       defer {
-        if activeSessionToken == token && !handedOffToBadge {
+        if activeSessionToken == token {
           dictationTask = nil
           appSwitchWatch?.cancel()
           appSwitchWatch = nil
@@ -710,7 +730,12 @@ enum Phase: String, CaseIterable {
           activeVault = nil
           restorePlayback()
           cutoff?.cancel()
-          close()
+          visitedBundleIDs.removeAll()
+          if let badge {
+            finishWithBadge(badge.0, message: badge.1, token: token)
+          } else {
+            close()
+          }
         }
       }
       do {
@@ -720,6 +745,7 @@ enum Phase: String, CaseIterable {
           notice = isToggle ? "首次听写需要麦克风权限，允许后再按一下热键" : "首次听写需要麦克风权限，允许后再按住热键"
           if inject { showConsole() }
           guard await AVCaptureDevice.requestAccess(for: .audio) else { throw SpeechError.denied }
+          try Task.checkCancellation()
         } else if permission != .authorized {
           throw SpeechError.denied
         }
@@ -740,6 +766,7 @@ enum Phase: String, CaseIterable {
           initialBundle.isEmpty
           ? []
           : ((try? await database.recentOutputs(bundleID: initialBundle, maxAgeSeconds: 120, limit: 2)) ?? [])
+        try Task.checkCancellation()
         initialRecentOutputs = (initialBundle, recentContext)
 
         // Prewarm LLM TLS + DeepSeek/OpenAI KV Prefix Cache & keep HTTP/2 alive every 5.5s during long speeches!
@@ -759,6 +786,10 @@ enum Phase: String, CaseIterable {
         // Open crash-safe streaming audio vault BEFORE starting microphone so audio writes to disk from frame #1.
         let sessionRecordID = UUID()
         let vault = try? await archive.createVault(id: sessionRecordID)
+        guard !Task.isCancelled else {
+          _ = vault?.finalize(discard: true)
+          return
+        }
         activeVault = vault
 
         let draftTracker = LiveDraftTracker()
@@ -768,7 +799,7 @@ enum Phase: String, CaseIterable {
         activeSpecLaunch = nil
         draftTracker.setUpdateObserver { [weak session = self] updated in
           Task { @MainActor in
-            guard let session, session.activeSessionToken == token else { return }
+            guard let session, session.activeSessionToken == token, session.activeDraftTracker != nil else { return }
             session.pushLiveCaption(updated)
           }
         }
@@ -778,7 +809,13 @@ enum Phase: String, CaseIterable {
         let vocabCopy = prefs.vocabulary
         let keysCopy = keys
         let automatic = prefs.automatic
-        let local = offlineProvider
+        let local = offlineProvider { [weak session = self] mode in
+          await MainActor.run { [weak session] in
+            guard let session, session.activeSessionToken == token, session.busy,
+              !Task.isCancelled else { return }
+            session.setLocal(mode)
+          }
+        }
         let resilient = ResilientASRSession(
           makeCloudProvider: { onPartial in
             if selectedService == .seed {
@@ -794,12 +831,10 @@ enum Phase: String, CaseIterable {
           automaticOffline: automatic,
           localProvider: local,
           draftTracker: draftTracker,
-          onOfflineTakeover: { [weak session = self] in
-            await session?.setLocal(local.preferred)
-          },
           onNetworkDegraded: { [weak session = self] msg in
             await MainActor.run { [weak session] in
-              session?.notice = msg
+              guard let session, session.activeSessionToken == token, session.busy else { return }
+              session.notice = msg
             }
           }
         )
@@ -826,6 +861,8 @@ enum Phase: String, CaseIterable {
 
         let (outcome, artifact) = try await resilient.run(
           audio: stream, vault: vault, retainOnSuccess: retain)
+        try Task.checkCancellation()
+        draftTracker.setUpdateObserver(nil)
         activeVault = nil
         if recording { stop() }
         let seconds = max(captureSeconds, artifact?.durationSeconds ?? 0)
@@ -838,7 +875,7 @@ enum Phase: String, CaseIterable {
           let secLabel = Self.formatDuration(savedArtifact.durationSeconds)
           let placeholder =
             partialText.isEmpty
-            ? "【录音已保全 · \(secLabel)】网络异常，联网后点击「重新转写」找回文字"
+            ? "【录音已保全 · \(secLabel)】识别未完成，点击「重新转写」找回文字"
             : "\(partialText)\n\n【完整录音已保全 · \(secLabel)，联网后点「重新转写」补全】"
           var preserved = Record(
             partialText, placeholder, dest.scope, seconds: savedArtifact.durationSeconds,
@@ -851,21 +888,20 @@ enum Phase: String, CaseIterable {
           recordVersion += 1
           await refreshPendingAudio()
           if let latestUsage = try? await archive.usage() { usage = latestUsage }
-          notice = "网络异常，完整 \(secLabel) 录音已保全在语音记录，联网后一键「重新转写」即可找回"
-          localMessage = "录音已安全保全"
-          show(.offline)
-          try? await Task.sleep(for: .seconds(2))
+          try Task.checkCancellation()
+          notice = "识别未完成，完整 \(secLabel) 录音已保全在语音记录，联网后一键「重新转写」即可找回"
+          badge = (.offline, "录音已保全 · 点击收起")
           return
 
         case .completed(let raw, let usedLocal, let recovered):
           let pass = dest.index.pass.apply(raw)
           var result = pass.text
           if !usedLocal && localMode == nil {
-            let lexiconSet = Set(dest.words)
-            if let hit = await specPolisher.resolve(finalASR: pass.text, lexiconTerms: lexiconSet) {
-              result = hit.text
-              log.info("speculative polish reused kind=\(hit.hitKind, privacy: .public)")
-            } else {
+            let polishTask = Task { @MainActor [self] () throws -> String in
+              if let hit = await specPolisher.resolve(finalASR: pass.text, lexiconTerms: Set(dest.words)) {
+                return hit.text
+              }
+              try Task.checkCancellation()
               let destRecent =
                 dest.bundleID.isEmpty
                 ? []
@@ -873,18 +909,24 @@ enum Phase: String, CaseIterable {
                   ? recentContext
                   : ((try? await database.recentOutputs(
                     bundleID: dest.bundleID, maxAgeSeconds: 120, limit: 2)) ?? []))
-              do {
-                result = try await polish(
-                  pass, dest.scope, reference: dest.primarySnapshot,
-                  visitedSnapshots: dest.visitedSnapshots, words: dest.words,
-                  recentContext: destRecent)
-              } catch {
-                notice = "润色失败，已保留本机纠偏结果"
-              }
+              try Task.checkCancellation()
+              return try await polish(
+                pass, dest.scope, reference: dest.primarySnapshot,
+                visitedSnapshots: dest.visitedSnapshots, words: dest.words,
+                recentContext: destRecent)
+            }
+            do {
+              result = try await DictationDeadline.value(
+                of: polishTask, within: .seconds(min(24, 3 + pass.text.count / 80)))
+            } catch {
+              specPolisher.cancelAll()
+              try Task.checkCancellation()
+              notice = "润色未完成，已保留本机纠偏结果"
             }
           } else {
             specPolisher.cancelAll()
           }
+          try Task.checkCancellation()
           result = finalizeSceneText(result, scene: dest.scope)
 
           var record = Record(raw, result, dest.scope, seconds: seconds)
@@ -898,6 +940,7 @@ enum Phase: String, CaseIterable {
           if artifact != nil, let latestUsage = try? await archive.usage() {
             usage = latestUsage
           }
+          try Task.checkCancellation()
           latest = record
           recordVersion += 1
           Task { await refreshProgression() }
@@ -913,6 +956,7 @@ enum Phase: String, CaseIterable {
               throw CocoaError(.userCancelled)
             }
             let outcome = try await target.insert(result)
+            try Task.checkCancellation()
             if outcome == .copiedFallback {
               notice = "上屏前焦点被弹窗或切窗改变，内容已存入剪贴板（⌘V 粘贴）"
             } else {
@@ -934,41 +978,8 @@ enum Phase: String, CaseIterable {
             break
           }
 
-          // Hand off to non-blocking `.injected` badge so user can start the next sentence immediately!
-          handedOffToBadge = true
-          dictationTask = nil
-          appSwitchWatch?.cancel()
-          appSwitchWatch = nil
-          lockedStopDestination = nil
-          visitedBundleIDs.removeAll()
-          stopGraceTask?.cancel()
-          keepAliveTask?.cancel()
-          keepAliveTask = nil
-          cutoff?.cancel()
-          capture.stop()
-          restorePlayback()
-          busy = false
-          isTrial = false
-          recording = false
-          held = false
-          localMode = nil
-          localMessage = ""
-          activeDraftTracker = nil
-          activeSpecPolisher = nil
-          activeSpecLaunch = nil
-          resetLiveCaption()
-          show(.injected)
+          badge = (.injected, "")
           VolcSeedASRClient.prewarmStandby()
-          injectedHideTask = Task { [weak session = self] in
-            try? await Task.sleep(for: .milliseconds(650))
-            guard let session, !Task.isCancelled, session.activeSessionToken == token,
-              !session.busy
-            else {
-              return
-            }
-            session.panel?.hideIsland()
-            session.phase = nil
-          }
         }
       } catch is CancellationError {
         if activeSessionToken == token {
@@ -986,16 +997,14 @@ enum Phase: String, CaseIterable {
           restorePlayback()
           cutoff?.cancel()
           log.error(
-            "failed type=\(String(describing: type(of: error)), privacy: .public) code=\((error as NSError).code) msg=\(error.localizedDescription, privacy: .public)"
+            "failed type=\(String(describing: type(of: error)), privacy: .public) code=\((error as NSError).code, privacy: .public)"
           )
           notice = error.localizedDescription
           if prefs.sounds != false && phase != .offline && localMode == nil {
             sound.play(.offlineOrError)
           }
           if localMode != nil {
-            localMessage = error.localizedDescription
-            show(.offline)
-            try? await Task.sleep(for: .seconds(2))
+            badge = (.offline, error.localizedDescription)
           } else if (error as? SpeechError) == .credentials || (error as? SpeechError) == .denied {
             if inject { showConsole() }
           }

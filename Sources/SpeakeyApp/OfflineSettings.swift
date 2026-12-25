@@ -9,11 +9,13 @@ extension Session {
   func mirror(_ id: OfflineModelID) -> String? {
     id == .senseVoice ? prefs.mirror : prefs.mirrors?[id.rawValue]
   }
-  var offlineProvider: LocalOfflineASRProvider {
+  func offlineProvider(
+    notify: @escaping @Sendable (LocalMode) async -> Void = { _ in }
+  ) -> LocalOfflineASRProvider {
     let id = prefs.offlineID ?? .senseVoice
     return LocalOfflineASRProvider(
-      model: installed[id], adapter: adapter(id).map { URL(fileURLWithPath: $0) }
-    ) { [weak self] mode in await self?.setLocal(mode) }
+      model: installed[id], adapter: adapter(id).map { URL(fileURLWithPath: $0) },
+      notify: notify)
   }
   func setLocal(_ mode: LocalMode) {
     localMode = mode

@@ -164,6 +164,7 @@ private func tempDir() -> URL {
   let parsed = try object(payload)
   let req = try #require(parsed["request"] as? JSON)
   #expect(req["enable_nonstream"] as? Bool == true)
+  #expect(req["enable_ddc"] as? Bool == false)
   let corpus = try #require(req["corpus"] as? [String: String])
   let ctx = try object(Data(corpus["context"]!.utf8))
   #expect(ctx["context_type"] as? String == "dialog_ctx")
@@ -320,4 +321,52 @@ private func tempDir() -> URL {
   let margin = M.offset + M.outline / 2
   #expect(M.liveBodyWidth > M.bodyWidth)
   #expect(M.panelWidth > M.liveBodyWidth + 2 * margin)
+}
+
+@Test func cancelledDrainNeverReturnsAnOfflineBadgeOrStartsReplay() async throws {
+  let dir = tempDir()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let vault = try StreamingAudioVault(root: dir)
+  let pcm = Data(repeating: 1, count: 32000)
+  vault.append(pcm)
+  let (ready, signal) = AsyncStream<Void>.makeStream()
+  let session = ResilientASRSession(makeCloudProvider: { _ in
+    MockASR { stream in
+      for try await _ in stream {}
+      signal.yield()
+      try await Task.sleep(for: .milliseconds(150))
+      throw URLError(.timedOut)
+    }
+  }, automaticOffline: false)
+  let task = Task {
+    try await session.run(audio: AudioStream { $0.yield(pcm); $0.finish() },
+      vault: vault, retainOnSuccess: true)
+  }
+  for await _ in ready { break }
+  task.cancel()
+  await #expect(throws: CancellationError.self) { _ = try await task.value }
+}
+
+@Test func stalledFinalResponsePreservesAudioAndRejectsLateSuccess() async throws {
+  let dir = tempDir()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let vault = try StreamingAudioVault(root: dir)
+  let pcm = Data(repeating: 2, count: 32000)
+  vault.append(pcm)
+  let session = ResilientASRSession(makeCloudProvider: { _ in
+    MockASR { stream in
+      for try await _ in stream {}
+      try? await Task.sleep(for: .seconds(3))
+      return "过期结果"
+    }
+  }, automaticOffline: false, drainTimeout: .milliseconds(40))
+  let start = ContinuousClock.now
+  let result = try await session.run(audio: AudioStream { $0.yield(pcm); $0.finish() },
+    vault: vault, retainOnSuccess: false)
+  #expect(start.duration(to: .now) < .seconds(1))
+  guard case .preservedAudio(_, let saved, _) = result.outcome else {
+    Issue.record("Expected a pending recording")
+    return
+  }
+  #expect(try StreamingAudioVault.readPCM(from: saved.url, byteOffset: 0) == pcm)
 }

@@ -476,7 +476,16 @@ public enum InjectionOutcome: Equatable, Sendable {
     let slowEditor = Self.isSlowRichEditor(bundleID)
     // Wait for macOS pboard + Electron/Chromium/Qt clipboard sync before posting Cmd+V.
     let prePasteMs = slowEditor ? 55 : 35
-    try? await Task.sleep(for: .milliseconds(prePasteMs))
+    do {
+      try await Task.sleep(for: .milliseconds(prePasteMs))
+    } catch {
+      if Self.clipboardRestoreGeneration == gen, board.changeCount == writtenChangeCount {
+        board.clearContents()
+        if !originalItems.isEmpty { board.writeObjects(originalItems) }
+        Self.preservedOriginalSnapshot = nil
+      }
+      throw error
+    }
 
     // Verify target app is still frontmost right before firing Cmd+V; if user switched away
     // during those 35-55ms, keep text safely on clipboard without pasting into the wrong app.

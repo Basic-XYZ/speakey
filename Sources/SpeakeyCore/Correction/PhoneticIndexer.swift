@@ -61,8 +61,17 @@ public struct Pass1Result: Sendable {
       where: text.contains)
       || text.range(of: #"(?:^|\s)\d+[、.)]\s"#, options: .regularExpression) != nil
   }
+  // Suspicion routes to contextual review only. Never globally replace a valid word.
+  private var needsContext: Bool {
+    guard text.count >= 6 else { return false }
+    if text.range(of: #"^\s*([一-龥])\1"#, options: .regularExpression) != nil { return true }
+    guard text.count >= 10 else { return false }
+    return text.dropLast().contains(where: { "，,。？！；".contains($0) })
+      || ["而且", "还有", "但是", "不过", "并且", "同时"].contains(where: text.contains)
+  }
+
   public func bypass(_ threshold: Int) -> Bool {
-    threshold > 0 && text.count <= threshold && !ambiguous && !list
+    threshold > 0 && text.count <= threshold && !ambiguous && !list && !needsContext
       && !["呃", "嗯", "那个", "就是说", "然后然后", "不对", "改成", "说错", "我是说", "纠正", "应该是"].contains(
         where: text.contains)
   }

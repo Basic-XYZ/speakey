@@ -235,7 +235,7 @@ extension Session {
         let workspaceCopy = prefs.workspace
         let vocabCopy = prefs.vocabulary
         let keysCopy = keys
-        let local = offlineProvider
+        let local = offlineProvider()
         let resilient = ResilientASRSession(
           makeCloudProvider: { onPartial in
             if selectedService == .seed {
